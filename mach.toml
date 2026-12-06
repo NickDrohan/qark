@@ -22,6 +22,11 @@ arch = "x86_64"
 sys  = "darwin"
 abi = "sysv64"
 
+[target.darwin-arm64]
+arch = "aarch64"
+sys  = "darwin"
+abi  = "sysv64"
+
 [artifact.qark]
 kind = "bin"
 default = true
