@@ -9,6 +9,9 @@ qark="./out/linux-x86_64/release/bin/qark"
 if [ ! -x "$qark" ]; then
   qark="./out/darwin-x86_64/release/bin/qark"
 fi
+if [ ! -x "$qark" ]; then
+  qark="./out/darwin-arm64/release/bin/qark"
+fi
 mkdir -p agent/reference
 "$qark" --dump ops  > agent/reference/ops.txt
 "$qark" --dump keys > agent/reference/keys.txt
