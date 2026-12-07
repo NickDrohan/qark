@@ -1,7 +1,7 @@
 # Qark release workflow.
 #
-# Builds prebuilt Qark binaries from this repo's source on Linux, Windows
-# and macOS (Apple Silicon), packages qark + qa with SHA256 checksums, and
+# Builds prebuilt Qark binaries from this repo's source on Windows,
+# packages qark + qa with SHA256 checksums, and
 # — only on a version tag — publishes them as a GitHub Release.
 #
 # A manual run (workflow_dispatch) or a push to master that touches the
@@ -39,15 +39,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            asset_os: linux-x86_64
-            archive: tar.gz
           - os: windows-latest
             asset_os: windows-x86_64
             archive: zip
-          - os: macos-latest
-            asset_os: darwin-arm64
-            archive: tar.gz
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,18 +54,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Install Mach compiler (v7.0.0) on Linux
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl -fsSL https://github.com/briar-systems/mach/releases/download/v7.0.0/mach-7.0.0-x86_64-linux.tar.gz -o /tmp/mach.tar.gz
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf /tmp/mach.tar.gz -C "$HOME/.local/bin"
-          chmod +x "$HOME/.local/bin/mach"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/mach" info
 
       - name: Install Mach compiler (v7.0.0) on Windows
         if: runner.os == 'Windows'
@@ -87,65 +69,12 @@ jobs:
           $machExe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & $machExe.FullName info
 
-      - name: Install Mach compiler (v7.0.0) on macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl -fsSL https://github.com/briar-systems/mach/releases/download/v7.0.0/mach-7.0.0-aarch64-darwin.tar.gz -o /tmp/mach.tar.gz
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf /tmp/mach.tar.gz -C "$HOME/.local/bin"
-          chmod +x "$HOME/.local/bin/mach"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/mach" info
-
-      - name: Build release binaries (Linux and macOS)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mach build . -a qark -a qa --profile release
-
       - name: Build release binaries (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           mach build . -a qark -a qa --profile release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Smoke test and package (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          "out/linux-x86_64/release/bin/qark" --version
-          version="${GITHUB_REF_NAME#v}"
-          case "$version" in master|main) version="0.3.1" ;; esac
-          staging="qark-${version}-${{ matrix.asset_os }}"
-          mkdir -p "$staging"
-          cp "out/linux-x86_64/release/bin/qark" "$staging/qark"
-          cp "out/linux-x86_64/release/bin/qa" "$staging/qa"
-          cp LICENSE README.md "$staging/"
-          tar -czf "${staging}.tar.gz" "$staging"
-          sha256sum "${staging}.tar.gz" > "${staging}.tar.gz.sha256"
-          echo "ASSET=${staging}.tar.gz" >> "$GITHUB_ENV"
-
-      - name: Smoke test and package (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          "out/darwin-arm64/release/bin/qark" --version
-          version="${GITHUB_REF_NAME#v}"
-          case "$version" in master|main) version="0.3.1" ;; esac
-          staging="qark-${version}-${{ matrix.asset_os }}"
-          mkdir -p "$staging"
-          cp "out/darwin-arm64/release/bin/qark" "$staging/qark"
-          cp "out/darwin-arm64/release/bin/qa" "$staging/qa"
-          cp LICENSE README.md "$staging/"
-          tar -czf "${staging}.tar.gz" "$staging"
-          shasum -a 256 "${staging}.tar.gz" > "${staging}.tar.gz.sha256"
-          echo "ASSET=${staging}.tar.gz" >> "$GITHUB_ENV"
 
       - name: Smoke test and package (Windows)
         if: runner.os == 'Windows'
@@ -190,6 +119,6 @@ jobs:
           set -euo pipefail
           ls -la dist
           cat dist/*.sha256 > dist/SHA256SUMS
-          gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+          gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/SHA256SUMS \
             --title "Qark ${GITHUB_REF_NAME}" \
-            --notes "Prebuilt binaries for Linux (x86_64), Windows (x86_64), and macOS (Apple Silicon/arm64), plus SHA256SUMS. Install with: curl -fsSL https://raw.githubusercontent.com/NickDrohan/qark/master/install.sh | sh"
+            --notes "Prebuilt binaries for Windows (x86_64), plus SHA256SUMS. Install with: irm https://raw.githubusercontent.com/NickDrohan/qark/master/install.ps1 | iex"
