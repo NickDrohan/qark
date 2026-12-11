@@ -25,21 +25,25 @@ function Answer([string]$raw) {
 }
 
 if ($serve) {
-    $timer = $null
-    $arm = {
-        if ($timer -ne $null) { $timer.Dispose() }
+    # Read each request with a timeout on the main thread. A System.Threading.Timer
+    # callback cannot run a PowerShell script block (no runspace on the pool thread),
+    # so exiting from a timer crashed pwsh with an unhandled .NET exception (0xe0434352).
+    # A StreamReader over the raw stdin stream reads truly asynchronously;
+    # [Console]::In.ReadLineAsync() is synchronous and would never time out.
+    $reader = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $utf8)
+    while ($true) {
+        $pending = $reader.ReadLineAsync()
         if ($idle -gt 0) {
-            $script:timer = New-Object System.Threading.Timer ([System.Threading.TimerCallback]{ [Environment]::Exit(0) }, $null, ($idle * 1000), [System.Threading.Timeout]::Infinite)
+            if (-not $pending.Wait($idle * 1000)) { exit 0 }
+        } else {
+            [void]$pending.Wait()
         }
-    }
-    & $arm
-    while ($null -ne ($line = [Console]::In.ReadLine())) {
-        if ($timer -ne $null) { $timer.Dispose(); $timer = $null }
+        $line = $pending.Result
+        if ($null -eq $line) { break }
         if ($line.Trim()) {
             [Console]::Out.WriteLine((Answer $line))
             [Console]::Out.Flush()
         }
-        & $arm
     }
 } else {
     [Console]::Out.Write((Answer ([Console]::In.ReadToEnd())))
