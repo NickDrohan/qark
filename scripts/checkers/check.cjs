@@ -9,7 +9,14 @@ const vm = require('vm');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const moduleApi = require('module');
 const { spawnSync } = require('child_process');
+
+const origEmitWarning = process.emitWarning;
+process.emitWarning = function (warning, type, ...rest) {
+  if (type === 'ExperimentalWarning' || (warning && warning.name === 'ExperimentalWarning')) return;
+  return origEmitWarning.call(process, warning, type, ...rest);
+};
 
 const WORKSPACE_ROOT = path.resolve(__dirname, '../..');
 
@@ -152,9 +159,32 @@ function checkCommonJS(name, text) {
   }
 }
 
+function checkTypeScript(name, text, wsRoot, pkgMap) {
+  if (typeof moduleApi.stripTypeScriptTypes !== 'function') {
+    return { ok: false, line: 1, col: 1, msg: 'TypeScript type stripping unavailable in current Node runtime' };
+  }
+  let stripped;
+  try {
+    stripped = moduleApi.stripTypeScriptTypes(text, { mode: 'strip' });
+  } catch (e) {
+    const loc = e && e.stack ? parseDiag(e.stack, text, 0) : { ok: false, line: 1, col: 1, msg: 'SyntaxError' };
+    return { ok: false, line: loc.line || 1, col: loc.col || 1, msg: (e && e.message) ? String(e.message) : loc.msg };
+  }
+  if (/\.mts$/i.test(name)) return checkModule(name, stripped);
+  if (/\.cts$/i.test(name)) return checkCommonJS(name, stripped);
+  const pkgMode = resolvePackageMode(name, wsRoot, pkgMap);
+  if (pkgMode.mode === 'invalid') return { ok: false, line: 1, col: 1, msg: pkgMode.msg };
+  if (pkgMode.mode === 'module') return checkModule(name, stripped);
+  if (pkgMode.mode === 'commonjs') return checkCommonJS(name, stripped);
+  return checkUntypedJS(name, stripped, pkgMode.pkgText);
+}
+
 function check(name, source, wsRoot, pkgMap) {
   let text = String(source || '');
   if (text.startsWith('#!')) text = '//' + text.slice(2);
+  if (/\.(?:ts|mts|cts)$/i.test(name)) {
+    return checkTypeScript(name, text, wsRoot, pkgMap);
+  }
   if (/\.cjs$/i.test(name)) {
     return checkCommonJS(name, text);
   }

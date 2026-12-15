@@ -95,11 +95,55 @@ fun locate(a: *A.Allocator, var_name: str, first: str, second: str) str {
     ret nil;
 }
 
+fun is_existing_file(p: str) bool {
+    if (p == nil || p[0] == 0) { ret false; }
+    val m: res[filesystem.Metadata, io_error.Error] = filesystem.metadata_link(p);
+    if (sel m.ok) { ret m.ok.kind == filesystem.KIND_FILE; }
+    ret false;
+}
+
+fun locate_python(a: *A.Allocator) str {
+    val set: str = from_env(a, "QARK_PYTHON");
+    if (set != nil) { ret set; }
+    $if ($mach.build.sys == $mach.sys.windows) {
+        val PF_CANDS: [4]str = [4]str{
+            "C:\\Program Files\\Python313\\python.exe",
+            "C:\\Program Files\\Python312\\python.exe",
+            "C:\\Program Files\\Python311\\python.exe",
+            "C:\\Program Files\\Python310\\python.exe"
+        };
+        var i: usize = 0;
+        for (i < 4) {
+            if (is_existing_file(PF_CANDS[i])) { ret PF_CANDS[i]; }
+            i = i + 1;
+        }
+        val local_app: str = from_env(a, "LOCALAPPDATA");
+        if (local_app != nil) {
+            val LA_TAILS: [4]str = [4]str{
+                "\\Programs\\Python\\Python313\\python.exe",
+                "\\Programs\\Python\\Python312\\python.exe",
+                "\\Programs\\Python\\Python311\\python.exe",
+                "\\Programs\\Python\\Python310\\python.exe"
+            };
+            i = 0;
+            for (i < 4) {
+                var w: jw.Jw = jw.init(a);
+                jw.raw(?w, local_app);
+                jw.raw(?w, LA_TAILS[i]);
+                val cand: str = jw.text(?w);
+                if (!w.failed && is_existing_file(cand)) { ret cand; }
+                i = i + 1;
+            }
+        }
+    }
+    ret locate(a, "QARK_PYTHON", "python3", "python");
+}
+
 # the program for a checker, found once and remembered; a is a long-lived allocator
 pub fun tool(a: *A.Allocator, t: *Tools, lang: str) str {
     if (util.eq(lang, "python")) {
         if (!t.seen[0]) {
-            t.python = locate(a, "QARK_PYTHON", "python", "python3");
+            t.python = locate_python(a);
             t.seen[0] = true;
         }
         ret t.python;
@@ -809,7 +853,7 @@ fun make_temp_dir(a: *A.Allocator, prefix: str) str {
 
 fun skip_stage_dir(name: str) bool {
     if (name == nil || name[0] == 0) { ret true; }
-    ret util.eq(name, ".qark") || util.eq(name, ".git") || util.eq(name, "out") || util.eq(name, "node_modules");
+    ret util.eq(name, ".qark") || util.eq(name, ".git") || util.eq(name, "out") || util.eq(name, "node_modules") || util.eq(name, "dist") || util.eq(name, "target") || util.eq(name, "build");
 }
 
 fun say_stage_err(a: *A.Allocator, prefix: str, rel: str) str {
@@ -1080,6 +1124,55 @@ fun read_checks_config(a: *A.Allocator, root: str, set: *commit.Set, out_doc: *j
     ret 1;
 }
 
+fun find_mach_exe(a: *A.Allocator) str {
+    val env_m: str = from_env(a, "QARK_MACH");
+    if (env_m != nil && is_existing_file(env_m)) { ret env_m; }
+    val resolved: res[str, exec.Error] = exec.resolve(a, "mach");
+    if (sel resolved.ok) { ret resolved.ok; }
+    $if ($mach.build.sys == $mach.sys.windows) {
+        val local_app: str = from_env(a, "LOCALAPPDATA");
+        if (local_app != nil) {
+            var w: jw.Jw = jw.init(a);
+            jw.raw(?w, local_app);
+            jw.raw(?w, "\\mach\\bin\\mach.exe");
+            val cand: str = jw.text(?w);
+            if (!w.failed && is_existing_file(cand)) { ret cand; }
+        }
+    }
+    ret nil;
+}
+
+fun has_mach_toml(a: *A.Allocator, root: str, set: *commit.Set) bool {
+    var i: usize = 0;
+    for (i < commit.count(set)) {
+        val e: *commit.Entry = commit.entry(set, i);
+        if (util.eq(e.rel, "mach.toml")) {
+            ret e.status != commit.ST_DELETE;
+        }
+        i = i + 1;
+    }
+    val mp: res[str, A.Error] = pathx.native(a, root, "mach.toml");
+    if (sel mp.ok) { ret is_existing_file(mp.ok); }
+    ret false;
+}
+
+fun has_mach_entry(set: *commit.Set) bool {
+    if (set == nil) { ret false; }
+    var i: usize = 0;
+    for (i < commit.count(set)) {
+        val e: *commit.Entry = commit.entry(set, i);
+        if (pending(e) && util.eq(path.extension(e.rel), "mach")) {
+            ret true;
+        }
+        i = i + 1;
+    }
+    ret false;
+}
+
+fun has_implicit_mach_check(a: *A.Allocator, root: str, set: *commit.Set) bool {
+    ret has_mach_entry(set) && has_mach_toml(a, root, set) && find_mach_exe(a) != nil;
+}
+
 # .qark/checks.json maps an extension to a command. {file} is one file's new
 # bytes under an isolated preview dir. {root} is an isolated staged workspace
 # tree so a project checker sees the edit without mutating the live workspace.
@@ -1103,11 +1196,11 @@ fun queue_project_checks(a: *A.Allocator, root: str, stage_root: str, set: *comm
         }
         ret;
     }
-    if (cfg_st == 0) { ret; }
     var eff_root: str = stage_root;
     if (eff_root == nil) { eff_root = root; }
-    var i: usize = 0;
-    for (i < commit.count(set)) {
+    if (cfg_st > 0) {
+        var i: usize = 0;
+        for (i < commit.count(set)) {
         val e: *commit.Entry = commit.entry(set, i);
         if (pending(e)) {
             val ext: str = path.extension(e.rel);
@@ -1284,6 +1377,39 @@ fun queue_project_checks(a: *A.Allocator, root: str, stage_root: str, set: *comm
             }
         }
         i = i + 1;
+        }
+    }
+    if (want_root && !no_custom_exec && has_mach_entry(set) && has_mach_toml(a, root, set)) {
+        var has_cfg_mach: bool = false;
+        if (cfg_st > 0) {
+            val ms: opt[*json.Value] = json.value_find(?doc, "mach");
+            if (sel ms.some) { has_cfg_mach = true; }
+        }
+        val mach_exe: str = find_mach_exe(a);
+        if (!has_cfg_mach && mach_exe != nil) {
+            var mr: Run;
+            mr.lang = "mach";
+            mr.external = true;
+            mr.stage = true;
+            mr.cwd = eff_root;
+            mr.argc = 3;
+            mr.argv[0] = mach_exe;
+            mr.argv[1] = "check";
+            mr.argv[2] = ".";
+            mr.argv[3] = nil;
+            mr.items = vector.init[usize](a);
+            var mi: usize = 0;
+            for (mi < commit.count(set)) {
+                val me: *commit.Entry = commit.entry(set, mi);
+                if (pending(me) && util.eq(path.extension(me.rel), "mach")) {
+                    me.custom_check = true;
+                    if (me.lang == nil) { me.lang = "mach"; }
+                    vector.push[usize](?mr.items, mi);
+                }
+                mi = mi + 1;
+            }
+            if (mr.items.len > 0) { vector.push[Run](runs, mr); }
+        }
     }
 }
 
@@ -1367,7 +1493,8 @@ pub fun has_staged(a: *A.Allocator, root: str, set: *commit.Set) bool {
     var doc: json.Value;
     var cfg_err: str = nil;
     val st: i64 = read_checks_config(a, root, set, ?doc, ?cfg_err);
-    ret st != 0;
+    if (st != 0) { ret true; }
+    ret has_implicit_mach_check(a, root, set);
 }
 
 # project checkers whose command names {root}. candidate changes are validated

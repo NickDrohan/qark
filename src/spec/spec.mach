@@ -229,7 +229,7 @@ pub fun lang_of(rel: str) str {
     val ext: str = path.extension(rel);
     if (ext == nil) { ret nil; }
     if (ext_is(ext, "py") || ext_is(ext, "pyw")) { ret "python"; }
-    if (ext_is(ext, "js") || ext_is(ext, "cjs") || ext_is(ext, "mjs")) { ret "node"; }
+    if (ext_is(ext, "js") || ext_is(ext, "cjs") || ext_is(ext, "mjs") || ext_is(ext, "ts") || ext_is(ext, "mts") || ext_is(ext, "cts")) { ret "node"; }
     if (ext_is(ext, "ps1") || ext_is(ext, "psm1")) { ret "powershell"; }
     if (ext_is(ext, "sh") || ext_is(ext, "bash")) { ret "bash"; }
     if (ext_is(ext, "json")) { ret "json"; }
@@ -240,7 +240,7 @@ pub fun lang_of(rel: str) str {
 # the canonical checker name for a spec's check field, or nil when unknown
 fun checker_name(s: str) str {
     if (util.eq(s, "python") || util.eq(s, "py")) { ret "python"; }
-    if (util.eq(s, "node") || util.eq(s, "javascript") || util.eq(s, "js")) { ret "node"; }
+    if (util.eq(s, "node") || util.eq(s, "javascript") || util.eq(s, "js") || util.eq(s, "typescript") || util.eq(s, "ts")) { ret "node"; }
     if (util.eq(s, "powershell") || util.eq(s, "pwsh") || util.eq(s, "ps1")) { ret "powershell"; }
     if (util.eq(s, "bash") || util.eq(s, "sh")) { ret "bash"; }
     if (util.eq(s, "json")) { ret "json"; }

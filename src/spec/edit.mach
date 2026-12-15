@@ -464,7 +464,7 @@ fun hit_err(a: *A.Allocator, t: *Text, hits: *vector.Vector[usize], what: str, q
 fun resolve_symbol(a: *A.Allocator, t: *Text, sym_p: *u8, sym_n: usize, lo: *i64, hi: *i64, e: *Err) bool {
     val lang: str = scan.outline_lang(t.name);
     if (lang == nil) {
-        ret fail(e, "edit_bad", "symbol edits require a supported language file (.py, .mach, .js, .ts, .ps1, .sh, .toml, .rs, .go)", 0);
+        ret fail(e, "edit_bad", "symbol edits require a supported language file (.py, .mach, .js, .ts, .ps1, .sh, .toml, .rs, .go, .c, .h, .cpp)", 0);
     }
     val sr: i64 = scan.find_symbol(a, lang, t.p, t.n, sym_p, sym_n, lo, hi);
     if (sr == 1) {
@@ -1672,7 +1672,7 @@ fun symbol_edit(a: *A.Allocator, t: *Text, obj: *json.Value, e: *Err) bool {
     }
     val lang: str = scan.outline_lang(t.name);
     if (lang == nil) {
-        ret fail(e, "edit_bad", "symbol edits require a supported language file (.py, .mach, .js, .ts, .ps1, .sh, .toml, .rs, .go)", 0);
+        ret fail(e, "edit_bad", "symbol edits require a supported language file (.py, .mach, .js, .ts, .ps1, .sh, .toml, .rs, .go, .c, .h, .cpp)", 0);
     }
     var sym: scan.Sym;
     val sr: i64 = scan.find_symbol_ext(a, lang, t.p, t.n, sp, spn, ?sym);

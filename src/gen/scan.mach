@@ -27,7 +27,7 @@ use re: qark.core.regex;
 use util: qark.util;
 
 # directories the walk never enters unless the caller sets all
-val SKIP: [8]str = [8]str{".git", ".qark", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv"};
+val SKIP: [12]str = [12]str{".git", ".qark", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", "out", "dist", "target", "build"};
 
 # files larger than this are skipped rather than grepped
 pub val MAX_SCAN_BYTES: usize = 4194304;
@@ -55,7 +55,7 @@ pub rec Opts {
 
 fun skipped(name: str) bool {
     var i: usize = 0;
-    for (i < 8) {
+    for (i < 12) {
         if (util.eq(name, SKIP[i])) { ret true; }
         i = i + 1;
     }
@@ -1045,6 +1045,199 @@ fun scan_toml(p: *u8, lines: *vector.Vector[usize], out: *vector.Vector[Sym]) {
     }
 }
 
+fun is_c_ctrl_kw(p: *u8, k: usize, wl: usize) bool {
+    val WORDS: [13]str = [13]str{
+        "if", "for", "while", "switch", "return", "sizeof",
+        "typedef", "else", "do", "catch", "case", "goto", "alignof"
+    };
+    var i: usize = 0;
+    for (i < 13) {
+        if (kw(p, k + wl, k, WORDS[i]) == wl) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+fun c_line_has_next_brace(p: *u8, lines: *vector.Vector[usize], next_idx: usize) bool {
+    val nl: usize = lines.len / 2;
+    if (next_idx >= nl) { ret false; }
+    val off: usize = lines.data[next_idx * 2];
+    val n: usize = lines.data[next_idx * 2 + 1];
+    val k: usize = skip_ws_fwd(p, off + n, off);
+    ret k < off + n && p[k] == '{';
+}
+
+fun c_paren_ends_semi(p: *u8, end_off: usize, paren_at: usize) bool {
+    var i: usize = paren_at;
+    var pdepth: i64 = 0;
+    var matched_close: bool = false;
+    for (i < end_off) {
+        val c: u8 = p[i];
+        if (c == '/' && i + 1 < end_off && p[i + 1] == '/') { brk; }
+        if (c == '"' || c == '\'') {
+            val q: u8 = c;
+            i = i + 1;
+            for (i < end_off && p[i] != q) {
+                if (p[i] == '\\' && i + 1 < end_off) { i = i + 1; }
+                i = i + 1;
+            }
+        }
+        or (c == '(') { pdepth = pdepth + 1; }
+        or (c == ')') {
+            if (pdepth > 0) { pdepth = pdepth - 1; }
+            if (pdepth == 0) {
+                matched_close = true;
+                i = i + 1;
+                brk;
+            }
+        }
+        i = i + 1;
+    }
+    if (!matched_close) { ret false; }
+    for (i < end_off) {
+        val c: u8 = p[i];
+        if (c == '/' && i + 1 < end_off && p[i + 1] == '/') { ret false; }
+        if (c == '{') { ret false; }
+        if (c == ';') { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# c/c++: struct/enum/union/class definitions and function definitions
+fun scan_c(p: *u8, lines: *vector.Vector[usize], out: *vector.Vector[Sym]) {
+    val KEYWORDS: [4]str = [4]str{"struct", "enum", "union", "class"};
+    val nl: usize = lines.len / 2;
+    var i: usize = 0;
+    var in_block_comment: bool = false;
+    for (i < nl) {
+        val off: usize = lines.data[i * 2];
+        val n: usize = lines.data[i * 2 + 1];
+        val line_start_in_cmt: bool = in_block_comment;
+        var cj: usize = 0;
+        for (cj < n) {
+            val cc: u8 = p[off + cj];
+            if (in_block_comment) {
+                if (cj + 1 < n && cc == '*' && p[off + cj + 1] == '/') {
+                    in_block_comment = false;
+                    cj = cj + 2;
+                    cnt;
+                }
+                cj = cj + 1;
+                cnt;
+            }
+            if (cj + 1 < n && cc == '/' && p[off + cj + 1] == '/') { brk; }
+            if (cj + 1 < n && cc == '/' && p[off + cj + 1] == '*') {
+                in_block_comment = true;
+                cj = cj + 2;
+                cnt;
+            }
+            if (cc == '"' || cc == '\'') {
+                val q: u8 = cc;
+                cj = cj + 1;
+                for (cj < n && p[off + cj] != q) {
+                    if (p[off + cj] == '\\' && cj + 1 < n) { cj = cj + 1; }
+                    cj = cj + 1;
+                }
+            }
+            cj = cj + 1;
+        }
+        if (line_start_in_cmt) {
+            i = i + 1;
+            cnt;
+        }
+        var j: usize = 0;
+        for (j < n && (p[off + j] == ' ' || p[off + j] == '\t')) { j = j + 1; }
+        val ind: i64 = j::i64;
+        var k: usize = off + j;
+        val end_off: usize = off + n;
+        if (k >= end_off || p[k] == '#' || p[k] == '{' || p[k] == '}' || (k + 1 < end_off && p[k] == '/' && (p[k + 1] == '/' || p[k + 1] == '*'))) {
+            i = i + 1;
+            cnt;
+        }
+        var kt: usize = k;
+        val td_n: usize = kw(p, end_off, kt, "typedef");
+        if (td_n > 0) { kt = skip_ws_fwd(p, end_off, kt + td_n); }
+        var matched_type: bool = false;
+        var kk: usize = 0;
+        for (kk < 4) {
+            val kn: usize = kw(p, end_off, kt, KEYWORDS[kk]);
+            if (kn > 0) {
+                val name_at: usize = skip_ws_fwd(p, end_off, kt + kn);
+                val wl: usize = word_len(p, end_off, name_at);
+                if (wl > 0) {
+                    val after: usize = skip_ws_fwd(p, end_off, name_at + wl);
+                    if (after < end_off && (p[after] == '{' || p[after] == ':')) {
+                        push_sym(out, p, name_at, wl, KEYWORDS[kk], (i + 1)::i64, ind);
+                        matched_type = true;
+                        kk = 4;
+                    }
+                    or (after >= end_off && c_line_has_next_brace(p, lines, i + 1)) {
+                        push_sym(out, p, name_at, wl, KEYWORDS[kk], (i + 1)::i64, ind);
+                        matched_type = true;
+                        kk = 4;
+                    }
+                }
+            }
+            kk = kk + 1;
+        }
+        if (matched_type) {
+            i = i + 1;
+            cnt;
+        }
+        # scan for C/C++ function definition: [ret_type...] name(...) {
+        var paren_at: usize = 0;
+        var si: usize = k;
+        var in_s: u8 = 0;
+        for (si < end_off) {
+            val c: u8 = p[si];
+            if (in_s != 0) {
+                if (c == '\\' && si + 1 < end_off) { si = si + 2; cnt; }
+                if (c == in_s) { in_s = 0; }
+                si = si + 1;
+                cnt;
+            }
+            if (c == '/' && si + 1 < end_off && p[si + 1] == '/') { brk; }
+            if (c == '/' && si + 1 < end_off && p[si + 1] == '*') {
+                si = si + 2;
+                for (si + 1 < end_off && !(p[si] == '*' && p[si + 1] == '/')) { si = si + 1; }
+                if (si + 1 < end_off) { si = si + 2; }
+                cnt;
+            }
+            if (c == '"' || c == '\'') { in_s = c; si = si + 1; cnt; }
+            if (c == '(') {
+                paren_at = si;
+                brk;
+            }
+            si = si + 1;
+        }
+        if (paren_at > k) {
+            var ne: usize = paren_at;
+            for (ne > k && (p[ne - 1] == ' ' || p[ne - 1] == '\t')) { ne = ne - 1; }
+            var ns: usize = ne;
+            for (ns > k && ident_byte(p[ns - 1])) { ns = ns - 1; }
+            val wl: usize = ne - ns;
+            if (wl > 0 && !(p[ns] >= '0' && p[ns] <= '9') && !is_c_ctrl_kw(p, ns, wl)) {
+                var prev_ok: bool = true;
+                var pk: usize = ns;
+                for (pk > k && (p[pk - 1] == ' ' || p[pk - 1] == '\t')) { pk = pk - 1; }
+                if (pk > k) {
+                    val pc: u8 = p[pk - 1];
+                    if (pc == '=' || pc == '.' || pc == ',' || pc == '(' || pc == '+' || pc == '-' || pc == '!' || pc == '?' || pc == ';') {
+                        prev_ok = false;
+                    }
+                }
+                if (prev_ok) {
+                    if (js_has_method_open_brace(p, end_off, paren_at) || (!c_paren_ends_semi(p, end_off, paren_at) && c_line_has_next_brace(p, lines, i + 1))) {
+                        push_sym(out, p, ns, wl, "function", (i + 1)::i64, ind);
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
 fun line_is_blank(p: *u8, lines: *vector.Vector[usize], ln1: i64) bool {
     if (ln1 < 1 || ln1::usize > lines.len / 2) { ret true; }
     val idx: usize = (ln1 - 1)::usize;
@@ -1097,6 +1290,7 @@ pub fun outline_lang(rel: str) str {
     if (has_ext(rel, ".rs")) { ret "rust"; }
     if (has_ext(rel, ".go")) { ret "go"; }
     if (has_ext(rel, ".ex") || has_ext(rel, ".exs")) { ret "elixir"; }
+    if (has_ext(rel, ".c") || has_ext(rel, ".h") || has_ext(rel, ".cc") || has_ext(rel, ".cpp") || has_ext(rel, ".cxx") || has_ext(rel, ".hpp") || has_ext(rel, ".hh")) { ret "c"; }
     ret nil;
 }
 
@@ -1417,6 +1611,7 @@ pub fun collect_symbols(a: *A.Allocator, lang: str, p: *u8, n: usize, syms: *vec
     or (util.eq(lang, "rust")) { scan_rust(p, ?lines, syms); }
     or (util.eq(lang, "go")) { scan_go(p, ?lines, syms); }
     or (util.eq(lang, "elixir")) { scan_elixir(p, ?lines, syms); }
+    or (util.eq(lang, "c")) { scan_c(p, ?lines, syms); }
     val nl: i64 = (lines.len / 2)::i64;
     val is_py: bool = util.eq(lang, "python");
     val is_toml: bool = util.eq(lang, "toml") || util.eq(lang, "elixir");
@@ -2397,6 +2592,7 @@ use std.system.capability;
 
 $if (capability.HOSTED) {
     use page: std.allocator.page;
+    use std.types.error.err;
 
     test glob__star_doublestar_and_basename {
         if (!glob_match("*.py", 4, "x.py", 4)) { ret 1; }
@@ -2409,6 +2605,22 @@ $if (capability.HOSTED) {
         if (!glob_match("*", 1, "c.py", 4)) { ret 8; }
         if (!glob_match("src/**/*.py", 11, "src/a.py", 8)) { ret 9; }
         if (!glob_match("**/*.py", 7, "a.py", 4)) { ret 10; }
+        ret 0;
+    }
+
+    test scan__c_and_skip_build_dirs {
+        if (!skipped("out") || !skipped("dist") || !skipped("target") || !skipped("build")) { ret 1; }
+        val src: str = "#include <stdint.h>\nstruct Box { int w; int h; };\nuint64_t add_box(struct Box b) {\n    if (b.w > 0) {\n        return (uint64_t)(b.w + b.h);\n    }\n    return 0;\n}\nint main(void) {\n    return 0;\n}\n";
+        var a: A.Allocator;
+        val made: err[A.Error] = page.make(?a);
+        if (sel made.err) { ret 1; }
+        var syms: vector.Vector[Sym] = vector.init[Sym](?a);
+        collect_symbols(?a, "c", src, str_len(src), ?syms);
+        if (syms.len != 3) { ret 1; }
+        if (!sym_name_eq(?syms.data[0], "Box", 3)) { ret 1; }
+        if (!sym_name_eq(?syms.data[1], "add_box", 7)) { ret 1; }
+        if (syms.data[1].end != 8) { ret 1; }
+        if (!sym_name_eq(?syms.data[2], "main", 4)) { ret 1; }
         ret 0;
     }
 }
