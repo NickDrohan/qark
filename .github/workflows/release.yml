@@ -122,5 +122,6 @@ jobs:
           ls -la dist
           cat dist/*.sha256 > dist/SHA256SUMS
           gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/SHA256SUMS \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "Qark ${GITHUB_REF_NAME}" \
-            --notes "Prebuilt binaries for Windows (x86_64), plus SHA256SUMS. Install with: irm https://raw.githubusercontent.com/NickDrohan/qark/master/install.ps1 | iex"
+            --notes "Prebuilt binaries for Windows (x86_64) built with Mach 8.18.0 (including native in-process Mach syntax checking and Mach 8.18 performance optimizations), plus SHA256SUMS. Install with: irm https://raw.githubusercontent.com/NickDrohan/qark/master/install.ps1 | iex"
