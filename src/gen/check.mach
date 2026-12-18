@@ -6,8 +6,8 @@
 # sees the new bytes at a preview path and a non-zero exit refuses the apply.
 
 use std.collections.vector;
-use std.data.json;
-use toml: std.data.toml;
+use json: json.lib.json;
+use toml: toml.lib.toml;
 use std.filesystem;
 use io_error: std.io.error;
 use std.process.env;
@@ -25,6 +25,7 @@ use std.types.string.str_len;
 
 use A: std.allocator;
 use commit: qark.gen.commit;
+use mach_check: qark.gen.mach_check;
 use path: std.types.path;
 use pathx: qark.gen.pathx;
 use warm: qark.gen.warm;
@@ -242,6 +243,21 @@ fun native_toml(a: *A.Allocator, e: *commit.Entry) {
     e.check = commit.CK_FAILED;
     e.ck_line = line_at(e.data, off, e.len, ?e.ck_col);
     e.ck_msg = "invalid toml";
+}
+
+fun native_mach(e: *commit.Entry) {
+    val r: mach_check.CheckResult = mach_check.check_bytes(e.data, e.len);
+    if (r.ok) {
+        if (e.check != commit.CK_FAILED && e.check != commit.CK_ERROR) {
+            e.check = commit.CK_OK;
+        }
+        ret;
+    }
+    e.check = commit.CK_FAILED;
+    e.ck_line = r.line;
+    e.ck_col = r.col;
+    e.ck_msg = r.msg;
+    if (e.ck_msg == nil) { e.ck_msg = "invalid mach syntax"; }
 }
 
 fun embedded_py(a: *A.Allocator) res[str, A.Error] {
@@ -759,7 +775,7 @@ fun assign_batch(a: *A.Allocator, set: *commit.Set, r: *Run, text: *u8, n: usize
         var item_valid: bool = false;
         if (sel gv.some) {
             if (json.value_is_object(gv.some)) {
-                val okv: opt[*json.Value] = json.value_find(gv.some, "ok");
+                val okv: opt[*json.Value] = json.value_find(gv.some, "ok", 2);
                 if (sel okv.some) {
                     if (json.value_is_bool(okv.some)) { item_valid = true; }
                 }
@@ -777,7 +793,7 @@ fun assign_batch(a: *A.Allocator, set: *commit.Set, r: *Run, text: *u8, n: usize
         val e: *commit.Entry = commit.entry(set, r.items.data[i]);
         val g: opt[*json.Value] = json.value_get(?doc, i);
         if (sel g.some) {
-            val okf: opt[*json.Value] = json.value_find(g.some, "ok");
+            val okf: opt[*json.Value] = json.value_find(g.some, "ok", 2);
             var ok: bool = false;
             if (sel okf.some) {
                 if (json.value_is_bool(okf.some)) { ok = json.value_bool(okf.some); }
@@ -790,16 +806,16 @@ fun assign_batch(a: *A.Allocator, set: *commit.Set, r: *Run, text: *u8, n: usize
             or {
                 e.check = commit.CK_FAILED;
                 e.ck_cat = "syntax_error";
-                val lf: opt[*json.Value] = json.value_find(g.some, "line");
+                val lf: opt[*json.Value] = json.value_find(g.some, "line", 4);
                 if (sel lf.some) {
                     if (json.value_is_number(lf.some)) { e.ck_line = json.value_number(lf.some); }
                 }
-                val cf: opt[*json.Value] = json.value_find(g.some, "col");
+                val cf: opt[*json.Value] = json.value_find(g.some, "col", 3);
                 if (sel cf.some) {
                     if (json.value_is_number(cf.some)) { e.ck_col = json.value_number(cf.some); }
                 }
                 e.ck_msg = "syntax error";
-                val mf: opt[*json.Value] = json.value_find(g.some, "msg");
+                val mf: opt[*json.Value] = json.value_find(g.some, "msg", 3);
                 if (sel mf.some) {
                     if (json.value_is_string(mf.some)) {
                         var raw_n: usize = 0;
@@ -922,14 +938,19 @@ fun copy_workspace_dir(a: *A.Allocator, src_root: str, dst_root: str, dir_rel: s
         if (sel j.err) { ret false; }
         src_full = j.ok;
     }
-    val names: res[vector.Vector[str], filesystem.FsError] = filesystem.read_dir(a, src_full);
+    val names: res[vector.Vector[filesystem.Listed], filesystem.FsError] = filesystem.read_dir(a, src_full);
     if (sel names.err) {
         if (out_err != nil && @out_err == nil) { @out_err = say_stage_err(a, "could not read workspace directory while staging: ", dir_rel); }
         ret false;
     }
     var i: usize = 0;
     for (i < names.ok.len) {
-        val name: str = names.ok.data[i];
+        val lent: filesystem.Listed = names.ok.data[i];
+        if (!sel lent.name) {
+            i = i + 1;
+            cnt;
+        }
+        val name: str = lent.name;
         if (!skip_stage_dir(name)) {
             var rel: str = name;
             if (dir_rel != nil && dir_rel[0] != 0) {
@@ -1204,10 +1225,10 @@ fun queue_project_checks(a: *A.Allocator, root: str, stage_root: str, set: *comm
         val e: *commit.Entry = commit.entry(set, i);
         if (pending(e)) {
             val ext: str = path.extension(e.rel);
-            var spec: opt[*json.Value] = json.value_find(?doc, ext);
+            var spec: opt[*json.Value] = json.value_find(?doc, ext, str_len(ext));
             if (!sel spec.some && no_custom_exec) {
-                spec = json.value_find(?doc, "project");
-                if (!sel spec.some) { spec = json.value_find(?doc, "*"); }
+                spec = json.value_find(?doc, "project", 7);
+                if (!sel spec.some) { spec = json.value_find(?doc, "*", 1); }
             }
             if (sel spec.some) {
                 e.custom_check = true;
@@ -1382,7 +1403,7 @@ fun queue_project_checks(a: *A.Allocator, root: str, stage_root: str, set: *comm
     if (want_root && !no_custom_exec && has_mach_entry(set) && has_mach_toml(a, root, set)) {
         var has_cfg_mach: bool = false;
         if (cfg_st > 0) {
-            val ms: opt[*json.Value] = json.value_find(?doc, "mach");
+            val ms: opt[*json.Value] = json.value_find(?doc, "mach", 4);
             if (sel ms.some) { has_cfg_mach = true; }
         }
         val mach_exe: str = find_mach_exe(a);
@@ -1401,7 +1422,7 @@ fun queue_project_checks(a: *A.Allocator, root: str, stage_root: str, set: *comm
             var mi: usize = 0;
             for (mi < commit.count(set)) {
                 val me: *commit.Entry = commit.entry(set, mi);
-                if (pending(me) && util.eq(path.extension(me.rel), "mach")) {
+                if (pending(me) && me.check != commit.CK_FAILED && me.check != commit.CK_ERROR && util.eq(path.extension(me.rel), "mach")) {
                     me.custom_check = true;
                     if (me.lang == nil) { me.lang = "mach"; }
                     vector.push[usize](?mr.items, mi);
@@ -1441,6 +1462,7 @@ pub fun run(a: *A.Allocator, keep: *A.Allocator, root: str, set: *commit.Set, to
         if (pending(e)) {
             if (util.eq(e.lang, "json")) { native_json(a, e); }
             or (util.eq(e.lang, "toml")) { native_toml(a, e); }
+            or (util.eq(e.lang, "mach")) { native_mach(e); }
             or (util.eq(e.lang, "bash")) {
                 var r: Run;
                 r.lang = "bash";
@@ -1579,11 +1601,11 @@ pub fun run_project_validation(a: *A.Allocator, root: str, set: *commit.Set, val
         cmd_arr = val_spec;
     }
     or (val_spec != nil && json.value_is_object(val_spec)) {
-        val cf: opt[*json.Value] = json.value_find(val_spec, "cmd");
+        val cf: opt[*json.Value] = json.value_find(val_spec, "cmd", 3);
         if (sel cf.some) {
             if (json.value_is_array(cf.some)) { cmd_arr = cf.some; }
         }
-        val tf: opt[*json.Value] = json.value_find(val_spec, "timeout_ms");
+        val tf: opt[*json.Value] = json.value_find(val_spec, "timeout_ms", 10);
         if (sel tf.some) {
             if (json.value_is_number(tf.some)) {
                 val tv: i64 = json.value_number(tf.some);
@@ -1607,15 +1629,15 @@ pub fun run_project_validation(a: *A.Allocator, root: str, set: *commit.Set, val
             ret false;
         }
         if (cfg_st > 0) {
-            val pf: opt[*json.Value] = json.value_find(?doc, "project");
+            val pf: opt[*json.Value] = json.value_find(?doc, "project", 7);
             if (sel pf.some) {
                 if (json.value_is_array(pf.some)) { cmd_arr = pf.some; }
                 or (json.value_is_object(pf.some)) {
-                    val pcf: opt[*json.Value] = json.value_find(pf.some, "cmd");
+                    val pcf: opt[*json.Value] = json.value_find(pf.some, "cmd", 3);
                     if (sel pcf.some) {
                         if (json.value_is_array(pcf.some)) { cmd_arr = pcf.some; }
                     }
-                    val ptf: opt[*json.Value] = json.value_find(pf.some, "timeout_ms");
+                    val ptf: opt[*json.Value] = json.value_find(pf.some, "timeout_ms", 10);
                     if (sel ptf.some) {
                         if (json.value_is_number(ptf.some) && json.value_number(ptf.some) > 0) {
                             eff_timeout = json.value_number(ptf.some);
@@ -1630,15 +1652,15 @@ pub fun run_project_validation(a: *A.Allocator, root: str, set: *commit.Set, val
                 }
             }
             if (cmd_arr == nil) {
-                val sf: opt[*json.Value] = json.value_find(?doc, "*");
+                val sf: opt[*json.Value] = json.value_find(?doc, "*", 1);
                 if (sel sf.some) {
                     if (json.value_is_array(sf.some)) { cmd_arr = sf.some; }
                     or (json.value_is_object(sf.some)) {
-                        val scf: opt[*json.Value] = json.value_find(sf.some, "cmd");
+                        val scf: opt[*json.Value] = json.value_find(sf.some, "cmd", 3);
                         if (sel scf.some) {
                             if (json.value_is_array(scf.some)) { cmd_arr = scf.some; }
                         }
-                        val stf: opt[*json.Value] = json.value_find(sf.some, "timeout_ms");
+                        val stf: opt[*json.Value] = json.value_find(sf.some, "timeout_ms", 10);
                         if (sel stf.some) {
                             if (json.value_is_number(stf.some) && json.value_number(stf.some) > 0) {
                                 eff_timeout = json.value_number(stf.some);

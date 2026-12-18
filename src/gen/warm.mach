@@ -143,7 +143,7 @@ pub fun start(a: *A.Allocator, w: *Warm, argv: **u8) bool {
         ret false;
     }
     val sink: usize = null_device();
-    val child: res[exec.Child, exec.Error] = exec.spawn_redirected_in_grouped(argv[0], argv, nil, "", in_r, out_w, sink);
+    val child: res[exec.Child, exec.Error] = exec.spawn_redirected_in_grouped(argv[0], argv, exec.Environment.inherit{}, "", in_r, out_w, sink);
     os.close(in_r);
     os.close(out_w);
     if (sink != os.INVALID_HANDLE) { os.close(sink); }

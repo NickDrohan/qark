@@ -15,7 +15,7 @@
 # or a default filter supplies text.
 
 use std.collections.vector;
-use std.data.json;
+use json: json.lib.json;
 use std.io.writer;
 use std.io.writer.WriteError;
 use std.types.bool.bool;
@@ -246,7 +246,7 @@ fun sink_write(ctx: ptr, p: *u8, n: usize) res[usize, WriteError] {
 }
 
 fun buf_f64(b: *Buf, f: f64) {
-    var w: writer.Writer = writer.Writer{ctx: b::ptr, f_write: sink_write};
+    var w: writer.Writer = writer.Writer{ctx: b::ptr, fn_write: sink_write};
     json.value_f64(?w, f);
 }
 
@@ -591,15 +591,7 @@ fun digits(p: *u8, n: usize, out: *usize) bool {
 
 fun child(v: *json.Value, p: *u8, n: usize) *json.Value {
     if (json.value_is_object(v)) {
-        if (n >= 256) { ret nil; }
-        var k: [256]u8;
-        var i: usize = 0;
-        for (i < n) {
-            k[i] = p[i];
-            i = i + 1;
-        }
-        k[n] = 0;
-        val f: opt[*json.Value] = json.value_find(v, ?k[0]);
+        val f: opt[*json.Value] = json.value_find(v, p, n);
         if (sel f.some) { ret f.some; }
         ret nil;
     }

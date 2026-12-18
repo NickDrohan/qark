@@ -122,13 +122,13 @@ $r = Q "apply" @{ path = "gate-root.ps1"; text = $gateRoot }
 Check "the staged gate script is accepted" ($r.ok) $r
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [System.IO.File]::WriteAllText((Join-Path $root ".qark\checks.json"), '{"dat":["powershell","-NoProfile","-File","gate.ps1"],"mach":["powershell","-NoProfile","-File","gate-root.ps1","{root}"]}', $utf8)
-$r = Q "apply" @{ path = "staged.mach"; text = "OLD`n"; mode = "upsert" }
-Check "a root checker accepts a write" ($r.ok -and ([System.IO.File]::ReadAllText((Join-Path $root "staged.mach")) -eq "OLD`n")) $r
-$r = Q "apply" @{ path = "staged.mach"; text = "BAD`n"; mode = "upsert" }
+$r = Q "apply" @{ path = "staged.mach"; text = "# OLD`n"; mode = "upsert" }
+Check "a root checker accepts a write" ($r.ok -and ([System.IO.File]::ReadAllText((Join-Path $root "staged.mach")) -eq "# OLD`n")) $r
+$r = Q "apply" @{ path = "staged.mach"; text = "# BAD`n"; mode = "upsert" }
 $stagedNow = [System.IO.File]::ReadAllText((Join-Path $root "staged.mach"))
-Check "a root checker restores the previous file" ((-not $r.ok) -and $r.error.code -eq "check_failed" -and $stagedNow -eq "OLD`n") $r
-$r = Q "apply" @{ path = "staged.mach"; text = "NEW`n"; mode = "upsert" }
-Check "a root checker then publishes the new bytes" ($r.ok -and ([System.IO.File]::ReadAllText((Join-Path $root "staged.mach")) -eq "NEW`n")) $r
+Check "a root checker restores the previous file" ((-not $r.ok) -and $r.error.code -eq "check_failed" -and $stagedNow -eq "# OLD`n") $r
+$r = Q "apply" @{ path = "staged.mach"; text = "# NEW`n"; mode = "upsert" }
+Check "a root checker then publishes the new bytes" ($r.ok -and ([System.IO.File]::ReadAllText((Join-Path $root "staged.mach")) -eq "# NEW`n")) $r
 
 $r = Q "apply" @{ files = @(@{ path = "ok.py"; text = "print(1)`n" }, @{ path = "bad.py"; text = "def f(:`n    pass`n" }) }
 Check "a failed check writes nothing" ((-not $r.ok) -and $r.error.code -eq "check_failed" -and $r.error.files[0].path -eq "bad.py" -and $r.error.files[0].line -eq 1 -and -not (Test-Path (Join-Path $root "ok.py"))) $r
@@ -1326,6 +1326,18 @@ try {
 "@, $utf8)
 $clientOut = & node $clientTestScript 2>&1
 Check "Q32/R3-10: official QarkSession client bounds listeners under backpressure and rejects requests cleanly on child exit" ($LASTEXITCODE -eq 0 -and ($clientOut -join "`n").Contains("CLIENT_OK")) $clientOut
+
+# Native in-process Mach syntax checker (works without mach.toml and under --no-custom-exec)
+$wmach = Start-Worker @("--headless", "--stdio", "--root", "`"$advRoot`"", "--no-custom-exec")
+$wmach.StandardInput.WriteLine((@{ id = 1; op = "session.info"; args = @{} } | ConvertTo-Json -Compress))
+$rMachInfo = (Read-Reply $wmach "mach-info") | ConvertFrom-Json
+$wmach.StandardInput.WriteLine((@{ id = 2; op = "apply"; args = @{ check = "required"; files = @(@{ path = "native_ok.mach"; mode = "create"; text = "#[cold]`npub fun add(a: i64, b: i64) i64 {`n    val x: u64 = a:~u64;`n    ret x::i64 + b;`n}`n" }) } } | ConvertTo-Json -Compress -Depth 10))
+$rMachOk = (Read-Reply $wmach "mach-ok") | ConvertFrom-Json
+$wmach.StandardInput.WriteLine((@{ id = 3; op = "apply"; args = @{ check = "required"; files = @(@{ path = "native_bad.mach"; mode = "create"; text = "pub fun broken() i64 {`n    val x: i64 = 1`n    ret x;`n}`n" }) } } | ConvertTo-Json -Compress -Depth 10))
+$rMachBad = (Read-Reply $wmach "mach-bad") | ConvertFrom-Json
+$wmach.StandardInput.Close()
+[void]$wmach.WaitForExit(5000)
+Check "Mach 8.18: native in-process Mach syntax checker reports mach:builtin, accepts valid Mach 8.18 syntax, and rejects broken syntax under --no-custom-exec" ($rMachInfo.ok -and $rMachInfo.result.checkers.mach -eq "builtin" -and $rMachOk.ok -and $rMachOk.result.checks.ok -eq 1 -and (-not $rMachBad.ok) -and $rMachBad.error.code -eq "check_failed" -and $rMachBad.error.files[0].line -eq 3) @{ info = $rMachInfo; ok = $rMachOk; bad = $rMachBad }
 
 Remove-Item -Recurse -Force $root
 Write-Host ""

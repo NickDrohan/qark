@@ -5,7 +5,7 @@
 # 4 live workspace resources (qark://capabilities, qark://schema, qark://undo,
 # qark://events), and 2 guided prompts (qark-edit-symbol, qark-refactor).
 
-use std.data.json;
+use json: json.lib.json;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
@@ -73,7 +73,7 @@ fun rpc_error(s: *session.Session, id: *json.Value, code: i64, msg: str) res[str
 }
 
 fun field_text(a: *A.Allocator, obj: *json.Value, key: str) str {
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel f.some) { ret nil; }
     if (!json.value_is_string(f.some)) { ret nil; }
     var p: *u8 = nil;
@@ -135,7 +135,7 @@ fun try_init_root(s: *session.Session, params: *json.Value) {
         val dec: str = uri_to_path(?s.ra, ru);
         if (dec != nil && session.set_root(s, dec)) { ret; }
     }
-    val wf: opt[*json.Value] = json.value_find(params, "workspaceFolders");
+    val wf: opt[*json.Value] = json.value_find(params, "workspaceFolders", 16);
     if (sel wf.some) {
         if (json.value_is_array(wf.some) && json.value_count(wf.some) > 0) {
             val g0: opt[*json.Value] = json.value_get(wf.some, 0);
@@ -183,7 +183,7 @@ fun call_tool(s: *session.Session, id: *json.Value, params: *json.Value) res[str
     var empty: json.Value;
     empty.kind = json.OBJECT;
     var args: *json.Value = ?empty;
-    val af: opt[*json.Value] = json.value_find(params, "arguments");
+    val af: opt[*json.Value] = json.value_find(params, "arguments", 9);
     if (sel af.some) {
         if (json.value_is_object(af.some)) { args = af.some; }
     }
@@ -191,7 +191,7 @@ fun call_tool(s: *session.Session, id: *json.Value, params: *json.Value) res[str
     var ok: bool = false;
     var root_ok: bool = true;
     var saved_root: str = nil;
-    val rf: opt[*json.Value] = json.value_find(args, "root");
+    val rf: opt[*json.Value] = json.value_find(args, "root", 4);
     if (sel rf.some) {
         val rstr: str = field_text(?s.ra, args, "root");
         if (rstr == nil || rstr[0] == 0) {
@@ -297,7 +297,7 @@ fun get_prompt(s: *session.Session, id: *json.Value, params: *json.Value) res[st
     val name: str = field_text(?s.ra, params, "name");
     if (name == nil) { ret rpc_error(s, id, -32602, "prompts/get needs params.name"); }
     var args: *json.Value = nil;
-    val af: opt[*json.Value] = json.value_find(params, "arguments");
+    val af: opt[*json.Value] = json.value_find(params, "arguments", 9);
     if (sel af.some) {
         if (json.value_is_object(af.some)) { args = af.some; }
     }
@@ -379,7 +379,7 @@ pub fun handle(s: *session.Session, line: str) res[str, A.Error] {
     var msg: json.Value = parsed.ok;
     if (!json.value_is_object(?msg)) { ret rpc_error(s, nil, -32600, "a message must be a json object"); }
     var id: *json.Value = nil;
-    val idf: opt[*json.Value] = json.value_find(?msg, "id");
+    val idf: opt[*json.Value] = json.value_find(?msg, "id", 2);
     if (sel idf.some) { id = idf.some; }
     val method: str = field_text(?s.ra, ?msg, "method");
     if (method == nil) {
@@ -390,7 +390,7 @@ pub fun handle(s: *session.Session, line: str) res[str, A.Error] {
     var empty: json.Value;
     empty.kind = json.OBJECT;
     var params: *json.Value = ?empty;
-    val pf: opt[*json.Value] = json.value_find(?msg, "params");
+    val pf: opt[*json.Value] = json.value_find(?msg, "params", 6);
     if (sel pf.some) {
         if (json.value_is_object(pf.some)) { params = pf.some; }
     }

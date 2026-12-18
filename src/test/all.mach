@@ -3,6 +3,7 @@ use std.runtime;
 use qark.core;
 use qark.core.engine;
 use qark.gen.diff;
+use qark.gen.mach_check;
 use qark.gen.scan;
 use qark.gen.validate;
 use qark.spec.edit;

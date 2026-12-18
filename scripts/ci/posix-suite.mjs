@@ -527,7 +527,31 @@ try {
   );
   assert(gOkExp.ok && gOkExp.result.replaced === 2, "glob with per-path expect map succeeds under --require-expect", gOkExp);
 
-  console.log("PASS all POSIX permission, umask, torn-journal byte-prefix, in-flight SIGKILL barrier, and glob expect checks");
+  // 9. Native in-process Mach syntax checker (works without mach.toml and under --no-custom-exec)
+  const mInfo = callOne(ws, "session.info", {}, ["--no-custom-exec"]);
+  assert(mInfo.ok && mInfo.result.checkers.mach === "builtin", "session.info reports mach: builtin", mInfo);
+  const mGood = callOne(
+    ws,
+    "apply",
+    {
+      check: "required",
+      files: [{ path: "native_good.mach", mode: "create", text: "#[cold]\npub fun add(a: i64, b: i64) i64 {\n    val x: u64 = a:~u64;\n    ret x::i64 + b;\n}\n" }],
+    },
+    ["--no-custom-exec"]
+  );
+  assert(mGood.ok && mGood.result.checks.ok === 1 && mGood.result.validation_complete === true, "native Mach syntax checker accepts valid Mach 8.18 code", mGood);
+  const mBad = callOne(
+    ws,
+    "apply",
+    {
+      check: "required",
+      files: [{ path: "native_bad.mach", mode: "create", text: "pub fun broken() i64 {\n    val x: i64 = 1\n    ret x;\n}\n" }],
+    },
+    ["--no-custom-exec"]
+  );
+  assert(!mBad.ok && mBad.error.code === "check_failed" && mBad.error.files[0].line === 3, "native Mach syntax checker rejects broken Mach syntax with line/col", mBad);
+
+  console.log("PASS all POSIX permission, umask, torn-journal byte-prefix, in-flight SIGKILL barrier, glob expect, and native Mach checker checks");
 } finally {
   fs.rmSync(ws, { recursive: true, force: true });
 }

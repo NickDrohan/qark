@@ -1,4 +1,5 @@
 out/
+dep/
 jobs/
 release/
 .qark/

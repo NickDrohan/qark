@@ -555,7 +555,7 @@ fun main(argc: i64, argv: **u8) i64 {
     heap.native_source(?src);
     val hinit: err[A.Error] = heap.init(?hp, ?src, 67108864);
     if (sel hinit.err) { ret 1; }
-    val made: err[A.Error] = heap.make(?a, ?hp);
+    val made: err[A.Error] = heap.allocator(?a, ?hp);
     if (sel made.err) { ret 1; }
     if (argc < 2) { ret usage(); }
 

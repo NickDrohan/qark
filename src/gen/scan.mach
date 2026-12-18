@@ -147,14 +147,19 @@ fun walk(a: *A.Allocator, root: str, dir_rel: str, o: *Opts, out: *vector.Vector
             }
         }
     }
-    val names: res[vector.Vector[str], filesystem.FsError] = filesystem.read_dir(a, full);
+    val names: res[vector.Vector[filesystem.Listed], filesystem.FsError] = filesystem.read_dir(a, full);
     if (sel names.err) {
         o.walk_errors = o.walk_errors + 1;
         ret;
     }
     var i: usize = 0;
     for (i < names.ok.len && out.len < o.max_files::usize) {
-        val name: str = names.ok.data[i];
+        val lent: filesystem.Listed = names.ok.data[i];
+        if (!sel lent.name) {
+            i = i + 1;
+            cnt;
+        }
+        val name: str = lent.name;
         var rel: str = name;
         if (dir_rel != nil && dir_rel[0] != 0) {
             val jn: res[str, A.Error] = pathx.join(a, dir_rel, name);

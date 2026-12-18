@@ -2,6 +2,9 @@
 # build both profiles and test on a posix host. the binary name has no .exe there.
 set -e
 cd "$(dirname "$0")"
+if [ ! -d dep/std ] || [ ! -d dep/json ] || [ ! -d dep/toml ] || [ ! -d dep/crypto ]; then
+  mach dep pull .
+fi
 mach build . -a qark -a qa
 mach build . -a qark -a qa --profile release
 mach test .
