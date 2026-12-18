@@ -9,7 +9,7 @@
 # platform and uploads the packages as run artifacts, but publishes
 # nothing. The publish job below is gated to tag pushes.
 #
-# Build steps use Mach 7.0.0, matching .github/workflows/ci.yml. The
+# Build steps use Mach 8.18.0, matching .github/workflows/ci.yml. The
 # release build compiles the release profile and smoke-tests the binary
 # with `qark --version`; the full test suites remain CI's job (ci.yml).
 name: Release
@@ -55,14 +55,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Mach compiler (v7.0.0) on Windows
+      - name: Install Mach compiler (v8.18.0) on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $zipPath = Join-Path $env:TEMP "mach.zip"
           $destDir = Join-Path $env:TEMP "mach-bin"
-          Invoke-WebRequest -Uri "https://github.com/briar-systems/mach/releases/download/v7.0.0/mach-7.0.0-x86_64-windows.zip" -OutFile $zipPath
+          Invoke-WebRequest -Uri "https://github.com/briar-systems/mach/releases/download/v8.18.0/mach-8.18.0-x86_64-windows.zip" -OutFile $zipPath
           Expand-Archive -Path $zipPath -DestinationPath $destDir -Force
           $machExe = Get-ChildItem -Path $destDir -Filter "mach.exe" -Recurse | Select-Object -First 1
           if (-not $machExe) { throw "mach.exe not found in archive" }
@@ -73,6 +73,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          mach dep pull .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           mach build . -a qark -a qa --profile release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
