@@ -1,7 +1,7 @@
 [project]
 id = "qark"
 version = "0.3.1"
-mach = "^7"
+mach = "^8"
 src = "src"
 work = "out/{target.name}/{profile.name}"
 
@@ -73,4 +73,20 @@ simd = "scalarize"
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-version = "^9.5.0"
+version = "^10.20.1"
+pin = "13b11f4cc8433071f3b7123761e3178fe5376b8f"
+
+[dep.json]
+git = "https://github.com/briar-systems/mach-json"
+version = "^0.2.0"
+pin = "93fb85dffbd70767324236771385cd52b4005cdd"
+
+[dep.toml]
+git = "https://github.com/briar-systems/mach-toml"
+version = "^0.1.0"
+pin = "72add30933391e6b4392577661c3c698781e8e21"
+
+[dep.crypto]
+git = "https://github.com/briar-systems/mach-crypto"
+version = "^0.30.0"
+pin = "a3da4113ff069871980f95919679f1d7b2fa6c7c"

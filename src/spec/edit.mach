@@ -9,7 +9,7 @@
 # and "occurrence" picks one hit by number, negative from the end.
 
 use std.collections.vector;
-use std.data.json;
+use json: json.lib.json;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
@@ -92,7 +92,7 @@ fun decode_lenient(raw: *u8, raw_n: usize, out: *u8) usize {
 }
 
 fun get_str(a: *A.Allocator, obj: *json.Value, key: str, out: **u8, n: *usize) i64 {
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel f.some) { ret 0; }
     if (!json.value_is_string(f.some)) { ret -1; }
     var raw_n: usize = 0;
@@ -114,7 +114,7 @@ fun get_str(a: *A.Allocator, obj: *json.Value, key: str, out: **u8, n: *usize) i
 }
 
 fun get_int(obj: *json.Value, key: str, out: *i64) i64 {
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel f.some) { ret 0; }
     if (!json.value_is_number(f.some) || json.value_is_float(f.some)) { ret -1; }
     @out = json.value_number(f.some);
@@ -122,7 +122,7 @@ fun get_int(obj: *json.Value, key: str, out: *i64) i64 {
 }
 
 fun get_bool(obj: *json.Value, key: str) bool {
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel f.some) { ret false; }
     if (!json.value_is_bool(f.some)) { ret false; }
     ret json.value_bool(f.some);
@@ -240,7 +240,7 @@ fun splice(a: *A.Allocator, t: *Text, from: usize, to: usize, ins: *u8, insn: us
 
 fun with_lines_key(a: *A.Allocator, t: *Text, obj: *json.Value, key: str, out: **u8, n: *usize) bool {
     var w: jw.Jw = jw.init(a);
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel f.some) { ret false; }
     if (sel f.some) {
         if (json.value_is_array(f.some)) {
@@ -464,7 +464,7 @@ fun hit_err(a: *A.Allocator, t: *Text, hits: *vector.Vector[usize], what: str, q
 fun resolve_symbol(a: *A.Allocator, t: *Text, sym_p: *u8, sym_n: usize, lo: *i64, hi: *i64, e: *Err) bool {
     val lang: str = scan.outline_lang(t.name);
     if (lang == nil) {
-        ret fail(e, "edit_bad", "symbol edits require a supported language file (.py, .mach, .js, .ts, .ps1, .sh, .toml, .rs, .go)", 0);
+        ret fail(e, "edit_bad", "symbol edits require a supported language file (.py, .mach, .js, .ts, .ps1, .sh, .toml, .rs, .go, .c, .h, .cpp)", 0);
     }
     val sr: i64 = scan.find_symbol(a, lang, t.p, t.n, sym_p, sym_n, lo, hi);
     if (sr == 1) {
@@ -496,9 +496,9 @@ fun resolve_symbol(a: *A.Allocator, t: *Text, sym_p: *u8, sym_n: usize, lo: *i64
 fun scope(a: *A.Allocator, t: *Text, obj: *json.Value, sa: *usize, sb: *usize, e: *Err) bool {
     @sa = 0;
     @sb = t.n;
-    val f: opt[*json.Value] = json.value_find(obj, "within");
+    val f: opt[*json.Value] = json.value_find(obj, "within", 6);
     if (!sel f.some) {
-        val top_sym: opt[*json.Value] = json.value_find(obj, "symbol");
+        val top_sym: opt[*json.Value] = json.value_find(obj, "symbol", 6);
         if (!sel top_sym.some) { ret true; }
         var sp: *u8 = nil;
         var spn: usize = 0;
@@ -551,7 +551,7 @@ fun scope(a: *A.Allocator, t: *Text, obj: *json.Value, sa: *usize, sb: *usize, e
         }
     }
     or (json.value_is_object(f.some)) {
-        val wsym: opt[*json.Value] = json.value_find(f.some, "symbol");
+        val wsym: opt[*json.Value] = json.value_find(f.some, "symbol", 6);
         if (sel wsym.some) {
             if (get_str(a, f.some, "symbol", ?wp, ?wpn) != 1 || wpn == 0) {
                 ret fail(e, "edit_bad", "within symbol must be a non-empty string", 0);
@@ -565,8 +565,8 @@ fun scope(a: *A.Allocator, t: *Text, obj: *json.Value, sa: *usize, sb: *usize, e
             e.scope_hi = shi;
             ret true;
         }
-        val wf: opt[*json.Value] = json.value_find(f.some, "find");
-        val wr: opt[*json.Value] = json.value_find(f.some, "find_re");
+        val wf: opt[*json.Value] = json.value_find(f.some, "find", 4);
+        val wr: opt[*json.Value] = json.value_find(f.some, "find_re", 7);
         if (sel wf.some) {
             if (get_str(a, f.some, "find", ?wp, ?wpn) != 1 || wpn == 0) {
                 ret fail(e, "edit_bad", "within find must be a non-empty string", 0);
@@ -862,7 +862,7 @@ fun re_edit(a: *A.Allocator, t: *Text, obj: *json.Value, e: *Err) bool {
 }
 
 fun range_edit(a: *A.Allocator, t: *Text, obj: *json.Value, e: *Err) bool {
-    val f: opt[*json.Value] = json.value_find(obj, "lines");
+    val f: opt[*json.Value] = json.value_find(obj, "lines", 5);
     if (!sel f.some) { ret fail(e, "edit_bad", "lines must be [first, last]", 0); }
     if (!json.value_is_array(f.some) || json.value_count(f.some) != 2) { ret fail(e, "edit_bad", "lines must be [first, last], both 1-based and inclusive", 0); }
     var lo: i64 = 0;
@@ -914,7 +914,7 @@ fun anchor_line(a: *A.Allocator, t: *Text, obj: *json.Value, key: str, after: bo
     var wpn: usize = 0;
     var wre: bool = false;
     var wocc: i64 = 0;
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel f.some) {
         fail(e, "edit_bad", "insert_before and insert_after take a 1-based line number or an anchor", 0);
         ret -1;
@@ -926,7 +926,7 @@ fun anchor_line(a: *A.Allocator, t: *Text, obj: *json.Value, key: str, after: bo
         }
     }
     or (json.value_is_object(f.some)) {
-        val asym: opt[*json.Value] = json.value_find(f.some, "symbol");
+        val asym: opt[*json.Value] = json.value_find(f.some, "symbol", 6);
         if (sel asym.some) {
             if (get_str(a, f.some, "symbol", ?wp, ?wpn) != 1 || wpn == 0) {
                 fail(e, "edit_bad", "insert anchor symbol must be a non-empty string", 0);
@@ -938,8 +938,8 @@ fun anchor_line(a: *A.Allocator, t: *Text, obj: *json.Value, key: str, after: bo
             if (!after) { ret slo; }
             ret shi + 1;
         }
-        val wf: opt[*json.Value] = json.value_find(f.some, "find");
-        val wr: opt[*json.Value] = json.value_find(f.some, "find_re");
+        val wf: opt[*json.Value] = json.value_find(f.some, "find", 4);
+        val wr: opt[*json.Value] = json.value_find(f.some, "find_re", 7);
         if (sel wf.some) {
             if (get_str(a, f.some, "find", ?wp, ?wpn) != 1 || wpn == 0) {
                 fail(e, "edit_bad", "insert anchor find must be a non-empty string", 0);
@@ -1012,7 +1012,7 @@ fun insert_edit(a: *A.Allocator, t: *Text, obj: *json.Value, after: bool, e: *Er
     var key: str = "insert_before";
     if (after) { key = "insert_after"; }
     var at_line: i64 = 0;
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (sel f.some && json.value_is_number(f.some)) {
         var n: i64 = 0;
         if (get_int(obj, key, ?n) != 1) { ret fail(e, "edit_bad", "insert_before and insert_after take a 1-based line number", 0); }
@@ -1672,7 +1672,7 @@ fun symbol_edit(a: *A.Allocator, t: *Text, obj: *json.Value, e: *Err) bool {
     }
     val lang: str = scan.outline_lang(t.name);
     if (lang == nil) {
-        ret fail(e, "edit_bad", "symbol edits require a supported language file (.py, .mach, .js, .ts, .ps1, .sh, .toml, .rs, .go)", 0);
+        ret fail(e, "edit_bad", "symbol edits require a supported language file (.py, .mach, .js, .ts, .ps1, .sh, .toml, .rs, .go, .c, .h, .cpp)", 0);
     }
     var sym: scan.Sym;
     val sr: i64 = scan.find_symbol_ext(a, lang, t.p, t.n, sp, spn, ?sym);
@@ -1693,7 +1693,7 @@ fun symbol_edit(a: *A.Allocator, t: *Text, obj: *json.Value, e: *Err) bool {
     val has_delim: bool = find_sym_delim(t.p, sig_s0, delim_end, is_py, ?open_idx, ?close_idx);
 
     # Optional precondition: "expect_signature"
-    val exp_sig_f: opt[*json.Value] = json.value_find(obj, "expect_signature");
+    val exp_sig_f: opt[*json.Value] = json.value_find(obj, "expect_signature", 16);
     if (sel exp_sig_f.some) {
         var esp: *u8 = nil;
         var espn: usize = 0;
@@ -1711,11 +1711,11 @@ fun symbol_edit(a: *A.Allocator, t: *Text, obj: *json.Value, e: *Err) bool {
         }
     }
 
-    val ren_f: opt[*json.Value] = json.value_find(obj, "rename");
-    val body_f: opt[*json.Value] = json.value_find(obj, "body");
-    val sig_f: opt[*json.Value] = json.value_find(obj, "signature");
-    val with_f: opt[*json.Value] = json.value_find(obj, "with");
-    val rep_f: opt[*json.Value] = json.value_find(obj, "replace");
+    val ren_f: opt[*json.Value] = json.value_find(obj, "rename", 6);
+    val body_f: opt[*json.Value] = json.value_find(obj, "body", 4);
+    val sig_f: opt[*json.Value] = json.value_find(obj, "signature", 9);
+    val with_f: opt[*json.Value] = json.value_find(obj, "with", 4);
+    val rep_f: opt[*json.Value] = json.value_find(obj, "replace", 7);
     var mode_count: usize = 0;
     if (sel ren_f.some) { mode_count = mode_count + 1; }
     if (sel body_f.some) { mode_count = mode_count + 1; }
@@ -1735,7 +1735,7 @@ fun symbol_edit(a: *A.Allocator, t: *Text, obj: *json.Value, e: *Err) bool {
         }
         var sa: usize = 0;
         var sb: usize = t.n;
-        val wf: opt[*json.Value] = json.value_find(obj, "within");
+        val wf: opt[*json.Value] = json.value_find(obj, "within", 6);
         val has_within: bool = sel wf.some;
         if (has_within) {
             if (!scope(a, t, obj, ?sa, ?sb, e)) { ret false; }
@@ -2084,20 +2084,20 @@ pub fun apply(a: *A.Allocator, name: str, text: *u8, n: usize, edits: *json.Valu
         }
         if (!json.value_is_object(obj)) { ret fail(e, "edit_bad", "each edit must be an object", 0); }
         var ok: bool = false;
-        val has_find: opt[*json.Value] = json.value_find(obj, "find");
-        val has_find_re: opt[*json.Value] = json.value_find(obj, "find_re");
-        val has_lines: opt[*json.Value] = json.value_find(obj, "lines");
-        val has_before: opt[*json.Value] = json.value_find(obj, "insert_before");
-        val has_after: opt[*json.Value] = json.value_find(obj, "insert_after");
-        val has_append: opt[*json.Value] = json.value_find(obj, "append");
-        val has_prepend: opt[*json.Value] = json.value_find(obj, "prepend");
-        val has_ex: opt[*json.Value] = json.value_find(obj, "ex");
-        val has_keys: opt[*json.Value] = json.value_find(obj, "keys");
-        val has_sym: opt[*json.Value] = json.value_find(obj, "symbol");
-        val has_within: opt[*json.Value] = json.value_find(obj, "within");
-        val has_ren: opt[*json.Value] = json.value_find(obj, "rename");
-        val has_body: opt[*json.Value] = json.value_find(obj, "body");
-        val has_sig: opt[*json.Value] = json.value_find(obj, "signature");
+        val has_find: opt[*json.Value] = json.value_find(obj, "find", 4);
+        val has_find_re: opt[*json.Value] = json.value_find(obj, "find_re", 7);
+        val has_lines: opt[*json.Value] = json.value_find(obj, "lines", 5);
+        val has_before: opt[*json.Value] = json.value_find(obj, "insert_before", 13);
+        val has_after: opt[*json.Value] = json.value_find(obj, "insert_after", 12);
+        val has_append: opt[*json.Value] = json.value_find(obj, "append", 6);
+        val has_prepend: opt[*json.Value] = json.value_find(obj, "prepend", 7);
+        val has_ex: opt[*json.Value] = json.value_find(obj, "ex", 2);
+        val has_keys: opt[*json.Value] = json.value_find(obj, "keys", 4);
+        val has_sym: opt[*json.Value] = json.value_find(obj, "symbol", 6);
+        val has_within: opt[*json.Value] = json.value_find(obj, "within", 6);
+        val has_ren: opt[*json.Value] = json.value_find(obj, "rename", 6);
+        val has_body: opt[*json.Value] = json.value_find(obj, "body", 4);
+        val has_sig: opt[*json.Value] = json.value_find(obj, "signature", 9);
         val has_sym_mode: bool = sel has_ren.some || sel has_body.some || sel has_sig.some;
         val sym_scopes_op: bool = !has_sym_mode && !sel has_within.some && (sel has_find.some || sel has_find_re.some || sel has_ex.some || sel has_keys.some);
         var op_count: usize = 0;
@@ -2242,19 +2242,19 @@ pub fun validate_contract_syntax(a: *A.Allocator, contract: *json.Value, e: *Err
         }
         ki = ki + 1;
     }
-    val fd_f: opt[*json.Value] = json.value_find(contract, "forbid_delete");
+    val fd_f: opt[*json.Value] = json.value_find(contract, "forbid_delete", 13);
     if (sel fd_f.some) {
         if (!json.value_is_bool(fd_f.some)) {
             ret fail(e, "contract_bad", "contract.forbid_delete must be a boolean", 0);
         }
     }
-    val ps_f: opt[*json.Value] = json.value_find(contract, "preserve_signatures");
+    val ps_f: opt[*json.Value] = json.value_find(contract, "preserve_signatures", 19);
     if (sel ps_f.some) {
         if (!json.value_is_bool(ps_f.some)) {
             ret fail(e, "contract_bad", "contract.preserve_signatures must be a boolean", 0);
         }
     }
-    val lf: opt[*json.Value] = json.value_find(contract, "lines");
+    val lf: opt[*json.Value] = json.value_find(contract, "lines", 5);
     if (sel lf.some) {
         if (!json.value_is_array(lf.some) || json.value_count(lf.some) != 2) {
             ret fail(e, "contract_bad", "contract.lines must be [first, last], 1-based and inclusive", 0);
@@ -2273,7 +2273,7 @@ pub fun validate_contract_syntax(a: *A.Allocator, contract: *json.Value, e: *Err
             ret fail(e, "contract_bad", "contract.lines must be [first, last], 1-based and inclusive", 0);
         }
     }
-    val sym_f: opt[*json.Value] = json.value_find(contract, "symbol");
+    val sym_f: opt[*json.Value] = json.value_find(contract, "symbol", 6);
     if (sel sym_f.some) {
         var single_sym: *u8 = nil;
         var single_n: usize = 0;
@@ -2283,11 +2283,11 @@ pub fun validate_contract_syntax(a: *A.Allocator, contract: *json.Value, e: *Err
     }
     var syms_v: vector.Vector[str] = vector.init[str](a);
     var meths_v: vector.Vector[str] = vector.init[str](a);
-    val sf_arr: opt[*json.Value] = json.value_find(contract, "symbols");
+    val sf_arr: opt[*json.Value] = json.value_find(contract, "symbols", 7);
     if (sel sf_arr.some) {
         if (!parse_sym_array(a, sf_arr.some, ?syms_v, e)) { ret false; }
     }
-    val mf_arr: opt[*json.Value] = json.value_find(contract, "methods");
+    val mf_arr: opt[*json.Value] = json.value_find(contract, "methods", 7);
     if (sel mf_arr.some) {
         if (!parse_sym_array(a, mf_arr.some, ?meths_v, e)) { ret false; }
     }
@@ -2303,13 +2303,13 @@ pub fun validate_contract_syntax(a: *A.Allocator, contract: *json.Value, e: *Err
             ci = ci + 1;
         }
     }
-    val mlc1: opt[*json.Value] = json.value_find(contract, "max_lines_changed");
+    val mlc1: opt[*json.Value] = json.value_find(contract, "max_lines_changed", 17);
     if (sel mlc1.some) {
         if (!json.value_is_number(mlc1.some) || json.value_is_float(mlc1.some) || json.value_number(mlc1.some) < 0) {
             ret fail(e, "contract_bad", "contract.max_lines_changed must be a non-negative integer", 0);
         }
     }
-    val mlc2: opt[*json.Value] = json.value_find(contract, "max_changed_lines");
+    val mlc2: opt[*json.Value] = json.value_find(contract, "max_changed_lines", 17);
     if (sel mlc2.some) {
         if (!json.value_is_number(mlc2.some) || json.value_is_float(mlc2.some) || json.value_number(mlc2.some) < 0) {
             ret fail(e, "contract_bad", "contract.max_changed_lines must be a non-negative integer", 0);
@@ -2343,7 +2343,7 @@ pub fun verify_contract(a: *A.Allocator, name: str, old_p: *u8, old_n: usize, ne
     val lang: str = scan.outline_lang(name);
 
     # 1. Line range contract: "lines": [first, last]
-    val lf: opt[*json.Value] = json.value_find(contract, "lines");
+    val lf: opt[*json.Value] = json.value_find(contract, "lines", 5);
     if (sel lf.some) {
         var lo: i64 = 0;
         var hi: i64 = 0;
@@ -2377,15 +2377,15 @@ pub fun verify_contract(a: *A.Allocator, name: str, old_p: *u8, old_n: usize, ne
 
     # 2. Symbol / method scope contract: "symbol": "name" or "symbols": ["a", "b"] or "methods": ["a", "b"]
     var sym_names: vector.Vector[str] = vector.init[str](a);
-    val sym_f: opt[*json.Value] = json.value_find(contract, "symbol");
+    val sym_f: opt[*json.Value] = json.value_find(contract, "symbol", 6);
     if (sel sym_f.some) {
         var single_sym: *u8 = nil;
         var single_n: usize = 0;
         get_str(a, contract, "symbol", ?single_sym, ?single_n);
         vector.push[str](?sym_names, single_sym);
     }
-    var arr_f: opt[*json.Value] = json.value_find(contract, "symbols");
-    if (!sel arr_f.some) { arr_f = json.value_find(contract, "methods"); }
+    var arr_f: opt[*json.Value] = json.value_find(contract, "symbols", 7);
+    if (!sel arr_f.some) { arr_f = json.value_find(contract, "methods", 7); }
     if (sel arr_f.some) {
         if (!parse_sym_array(a, arr_f.some, ?sym_names, e)) { ret false; }
     }
@@ -2509,8 +2509,8 @@ pub fun verify_contract(a: *A.Allocator, name: str, old_p: *u8, old_n: usize, ne
     }
 
     # 4. Max lines changed contract: "max_lines_changed": N (or alias "max_changed_lines": N)
-    var max_f: opt[*json.Value] = json.value_find(contract, "max_lines_changed");
-    if (!sel max_f.some) { max_f = json.value_find(contract, "max_changed_lines"); }
+    var max_f: opt[*json.Value] = json.value_find(contract, "max_lines_changed", 17);
+    if (!sel max_f.some) { max_f = json.value_find(contract, "max_changed_lines", 17); }
     if (sel max_f.some) {
         if (!json.value_is_number(max_f.some) || json.value_is_float(max_f.some) || json.value_number(max_f.some) < 0) {
             ret fail(e, "contract_bad", "contract.max_lines_changed must be a non-negative integer", 0);

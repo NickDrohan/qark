@@ -141,7 +141,7 @@ pub fun open(a: *A.Allocator) res[Session, A.Error] {
 # point lisp callbacks and the request arena at this session; call after the session stops moving
 pub fun bind(s: *Session) {
     s.vm.api.ctx = ((?s.eng)::usize)::*u8;
-    arena.make(?s.ra, ?s.arena);
+    arena.allocator(?s.ra, ?s.arena);
 }
 
 # start a request: everything the last one put in the request arena is released

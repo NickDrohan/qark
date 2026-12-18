@@ -1,6 +1,6 @@
 # ndjson operations: the write layer, plus buffers, keys, lisp, and validation
 
-use std.data.json;
+use json: json.lib.json;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
@@ -57,14 +57,14 @@ fun decode_string(a: *A.Allocator, v: *json.Value, max: usize, out: *str) i64 {
 }
 
 fun field_str(a: *A.Allocator, obj: *json.Value, key: str, out: *str) i64 {
-    val found: opt[*json.Value] = json.value_find(obj, key);
+    val found: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel found.some) { ret 0; }
     if (!json.value_is_string(found.some)) { ret 0; }
     ret decode_string(a, found.some, MAX_FIELD, out);
 }
 
 fun field_i64(obj: *json.Value, key: str, fallback: i64) i64 {
-    val found: opt[*json.Value] = json.value_find(obj, key);
+    val found: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel found.some) { ret fallback; }
     if (!json.value_is_number(found.some)) { ret fallback; }
     ret json.value_number(found.some);
@@ -246,7 +246,7 @@ fun run_write_inner(s: *session.Session, op: str, args: *json.Value, w: *jw.Jw) 
     if (util.eq(op, "template.render")) { ret write.render(s, args, w); }
     if (util.eq(op, "job.verify")) {
         var dir: str = nil;
-        val df: opt[*json.Value] = json.value_find(args, "dir");
+        val df: opt[*json.Value] = json.value_find(args, "dir", 3);
         if (sel df.some) {
             if (json.value_is_string(df.some)) {
                 var p: *u8 = nil;
@@ -264,7 +264,7 @@ fun run_write_inner(s: *session.Session, op: str, args: *json.Value, w: *jw.Jw) 
 pub fun run_write(s: *session.Session, op: str, args: *json.Value, w: *jw.Jw) bool {
     var saved_root: str = nil;
     if (json.value_is_object(args)) {
-        val rf: opt[*json.Value] = json.value_find(args, "root");
+        val rf: opt[*json.Value] = json.value_find(args, "root", 4);
         if (sel rf.some) {
             if (!json.value_is_string(rf.some)) { ret write.simple_error(w, "spec_type", "root must be a directory path string"); }
             var rp: *u8 = nil;
@@ -291,7 +291,7 @@ fun handle_obj(s: *session.Session, obj: *json.Value) res[str, A.Error] {
     val op_st: i64 = field_str(s.a, obj, "op", ?op);
     if (op_st >= 2) { ret str_fail(s.a, req, op_st); }
     if (op_st != 1) { ret fail(s.a, req, "missing_op", "request has no op"); }
-    val args: opt[*json.Value] = json.value_find(obj, "args");
+    val args: opt[*json.Value] = json.value_find(obj, "args", 4);
     var argp: *json.Value = obj;
     if (sel args.some) { argp = args.some; }
 
@@ -345,7 +345,7 @@ fun handle_obj(s: *session.Session, obj: *json.Value) res[str, A.Error] {
         val buf_id: i64 = field_i64(argp, "buf", 0);
         val start: i64 = field_i64(argp, "start", 0);
         val end: i64 = field_i64(argp, "end", -1);
-        val lines: opt[*json.Value] = json.value_find(argp, "lines");
+        val lines: opt[*json.Value] = json.value_find(argp, "lines", 5);
         if (!sel lines.some) {
             util.free(s.a, op);
             ret fail(s.a, req, "bad_lines", "lines must be an array of strings");

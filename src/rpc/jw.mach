@@ -1,8 +1,7 @@
 # compact json text built in place, with comma bookkeeping and sticky failure
 
-use std.data.json;
-use std.io.writer;
-use std.io.writer.WriteError;
+use std.format;
+use std.memory;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
@@ -58,10 +57,22 @@ pub fun clear(w: *Jw) {
     if (w.buf != nil) { w.buf[0] = 0; }
 }
 
-pub fun bytes(w: *Jw, p: *u8, n: usize) {
-    if (w.failed || n == 0) { ret; }
+#[cold]
+fun bytes_slow(w: *Jw, p: *u8, n: usize) {
     val ap: err[A.Error] = util.append(w.a, ?w.buf, ?w.len, ?w.cap, p, n);
     if (sel ap.err) { w.failed = true; }
+}
+
+pub fun bytes(w: *Jw, p: *u8, n: usize) {
+    if (w.failed || n == 0) { ret; }
+    val need: usize = w.len + n;
+    if (need >= w.len && need <= w.cap) {
+        memory.copy[u8]((w.buf::usize + w.len)::*u8, p, n);
+        w.len = need;
+        w.buf[need] = 0;
+        ret;
+    }
+    bytes_slow(w, p, n);
 }
 
 pub fun raw(w: *Jw, s: str) {
@@ -69,10 +80,23 @@ pub fun raw(w: *Jw, s: str) {
     bytes(w, s, str_len(s));
 }
 
-pub fun byte(w: *Jw, b: u8) {
+#[cold]
+fun byte_slow(w: *Jw, b: u8) {
     var one: [1]u8;
     one[0] = b;
-    bytes(w, ?one[0], 1);
+    bytes_slow(w, ?one[0], 1);
+}
+
+#[inline("always")]
+pub fun byte(w: *Jw, b: u8) {
+    if (w.failed) { ret; }
+    if (w.len < w.cap) {
+        w.buf[w.len] = b;
+        w.len = w.len + 1;
+        w.buf[w.len] = 0;
+        ret;
+    }
+    byte_slow(w, b);
 }
 
 fun value_sep(w: *Jw) {
@@ -200,16 +224,15 @@ pub fun i64_v(w: *Jw, n: i64) {
     bytes(w, ?num[0], k);
 }
 
-fun sink_write(ctx: ptr, p: *u8, n: usize) res[usize, WriteError] {
-    val w: *Jw = ctx::*Jw;
-    bytes(w, p, n);
-    ret res[usize, WriteError].ok{n};
-}
-
 # a float in json's shortest round-trip form, without comma handling
 pub fun float(w: *Jw, f: f64) {
-    var sink: writer.Writer = writer.Writer{ctx: w::ptr, f_write: sink_write};
-    json.value_f64(?sink, f);
+    if (f != f || (f - f) != 0.0) {
+        raw(w, "null");
+        ret;
+    }
+    var buf: [format.FLOAT_MAX]u8;
+    val k: usize = format.put_f64(?buf[0], f);
+    bytes(w, ?buf[0], k);
 }
 
 pub fun bool_v(w: *Jw, b: bool) {

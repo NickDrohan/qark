@@ -1,6 +1,6 @@
 # command line: the write layer (apply, validate, templates, mcp, ndjson), the tui, and lisp
 
-use std.data.json;
+use json: json.lib.json;
 use std.filesystem;
 use io_error: std.io.error;
 use std.input;
@@ -238,7 +238,7 @@ pub fun run(argc: i64, argv: **u8) i64 {
     heap.native_source(?src);
     val hinit: err[A.Error] = heap.init(?hp, ?src, 67108864);
     if (sel hinit.err) { ret 1; }
-    val made: err[A.Error] = heap.make(?a, ?hp);
+    val made: err[A.Error] = heap.allocator(?a, ?hp);
     if (sel made.err) { ret 1; }
     if (argc >= 4 && str_equals(arg(argv, 1), "trace") && str_equals(arg(argv, 2), "export")) {
         val inn: str = value_after(argc, argv, "--sft");

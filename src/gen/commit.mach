@@ -9,7 +9,7 @@
 use std.chrono.duration;
 use std.chrono.time;
 use std.collections.vector;
-use std.crypto.hash.sha256;
+use crypto.hash.sha256;
 use std.crypto.rand;
 use std.filesystem;
 use io_error: std.io.error;
@@ -851,6 +851,7 @@ fun restore(set: *Set, e: *Entry) bool {
     ret true;
 }
 
+#[cold]
 fun failed(code: str, msg: str, index: usize) Outcome {
     var out: Outcome;
     out.ok = false;

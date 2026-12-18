@@ -1,0 +1,1215 @@
+# native in-process Mach syntax checker (lexer + recursive-descent parser)
+#
+# validates Mach source syntax without spawning an external compiler process,
+# reporting the first syntax error with 1-based line, 1-based column, and
+# message. runs with zero heap allocation.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.size.usize;
+use std.types.string.str;
+
+val TK_EOF:      u8 = 0;
+val TK_IDENT:    u8 = 1;
+val TK_DOLLAR:   u8 = 2; # $if, $or, $mach, $size_of, $n, ...
+val TK_NUMBER:   u8 = 3;
+val TK_STRING:   u8 = 4;
+val TK_CHAR:     u8 = 5;
+val TK_LPAREN:   u8 = 6;
+val TK_RPAREN:   u8 = 7;
+val TK_LBRACE:   u8 = 8;
+val TK_RBRACE:   u8 = 9;
+val TK_LBRACK:   u8 = 10;
+val TK_RBRACK:   u8 = 11;
+val TK_SEMI:     u8 = 12;
+val TK_COMMA:    u8 = 13;
+val TK_COLON:    u8 = 14;
+val TK_DCOLON:   u8 = 15; # ::
+val TK_BITCAST:  u8 = 34; # :~
+val TK_DOT:      u8 = 16;
+val TK_DOTDOT:   u8 = 17; # ..
+val TK_ELLIPSIS: u8 = 18; # ...
+val TK_HASH_LB:  u8 = 19; # #[
+val TK_EQ:       u8 = 20; # =
+val TK_OP:       u8 = 21; # binary/unary operators
+val TK_STAR:     u8 = 22; # *
+val TK_QUEST:    u8 = 23; # ?
+val TK_AT:       u8 = 24; # @
+val TK_MINUS:    u8 = 25; # -
+val TK_BANG:     u8 = 26; # !
+val TK_TILDE:    u8 = 27; # ~
+val TK_PLUS:     u8 = 28; # +
+val TK_AMP:      u8 = 29; # &
+val TK_PIPE:     u8 = 30; # |
+val TK_CARET:    u8 = 31; # ^
+val TK_LT:       u8 = 32; # <
+val TK_GT:       u8 = 33; # >
+val TK_ERR:      u8 = 255;
+
+val MAX_DEPTH: i64 = 128;
+
+pub rec CheckResult {
+    ok:   bool;
+    line: i64;
+    col:  i64;
+    msg:  str;
+}
+
+rec Tok {
+    kind:  u8;
+    start: usize;
+    len:   usize;
+    line:  i64;
+    col:   i64;
+}
+
+rec Parser {
+    src:      *u8;
+    len:      usize;
+    pos:      usize;
+    line:     i64;
+    col:      i64;
+    cur:      Tok;
+    has_err:  bool;
+    err_line: i64;
+    err_col:  i64;
+    err_msg:  str;
+    depth:    i64;
+    no_brace: bool;
+}
+
+#[inline("always")]
+fun is_alpha(c: u8) bool {
+    ret (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+#[inline("always")]
+fun is_digit(c: u8) bool {
+    ret c >= '0' && c <= '9';
+}
+
+#[inline("always")]
+fun is_hex(c: u8) bool {
+    ret is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+#[inline("always")]
+fun is_alnum(c: u8) bool {
+    ret is_alpha(c) || is_digit(c);
+}
+
+#[cold]
+fun set_err(p: *Parser, line: i64, col: i64, msg: str) {
+    if (!p.has_err) {
+        p.has_err = true;
+        p.err_line = line;
+        p.err_col = col;
+        p.err_msg = msg;
+    }
+}
+
+#[cold]
+fun err_here(p: *Parser, msg: str) {
+    set_err(p, p.cur.line, p.cur.col, msg);
+}
+
+#[inline("always")]
+fun tok_is(p: *Parser, s: str) bool {
+    if (p.cur.kind != TK_IDENT && p.cur.kind != TK_DOLLAR) { ret false; }
+    var i: usize = 0;
+    for (i < p.cur.len) {
+        if (s[i] == 0 || p.src[p.cur.start + i] != s[i]) { ret false; }
+        i = i + 1;
+    }
+    ret s[i] == 0;
+}
+
+fun bump_char(p: *Parser) u8 {
+    val c: u8 = p.src[p.pos];
+    p.pos = p.pos + 1;
+    if (c == '\n') {
+        p.line = p.line + 1;
+        p.col = 1;
+    }
+    or {
+        p.col = p.col + 1;
+    }
+    ret c;
+}
+
+fun skip_ws_and_comments(p: *Parser) {
+    for (p.pos < p.len) {
+        val c: u8 = p.src[p.pos];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            bump_char(p);
+            cnt;
+        }
+        if (c == '#') {
+            if (p.pos + 1 < p.len && p.src[p.pos + 1] == '[') {
+                ret;
+            }
+            for (p.pos < p.len && p.src[p.pos] != '\n') {
+                bump_char(p);
+            }
+            cnt;
+        }
+        ret;
+    }
+}
+
+fun scan_string(p: *Parser, quote: u8, s_line: i64, s_col: i64) bool {
+    bump_char(p);
+    var count: usize = 0;
+    for (p.pos < p.len) {
+        val c: u8 = p.src[p.pos];
+        if (c == quote) {
+            bump_char(p);
+            if (quote == '\'' && count == 0) {
+                set_err(p, s_line, s_col, "empty character literal");
+                ret false;
+            }
+            ret true;
+        }
+        if (c == '\n') {
+            if (quote == '"') { set_err(p, s_line, s_col, "unterminated string literal"); }
+            or { set_err(p, s_line, s_col, "unterminated character literal"); }
+            ret false;
+        }
+        if (c == '\\') {
+            bump_char(p);
+            if (p.pos >= p.len || p.src[p.pos] == '\n') {
+                set_err(p, s_line, s_col, "unterminated escape sequence");
+                ret false;
+            }
+            bump_char(p);
+            count = count + 1;
+            cnt;
+        }
+        bump_char(p);
+        count = count + 1;
+    }
+    if (quote == '"') { set_err(p, s_line, s_col, "unterminated string literal"); }
+    or { set_err(p, s_line, s_col, "unterminated character literal"); }
+    ret false;
+}
+
+fun scan_number(p: *Parser, s_line: i64, s_col: i64) bool {
+    val first: u8 = bump_char(p);
+    if (first == '0' && p.pos < p.len) {
+        val nx: u8 = p.src[p.pos];
+        if (nx == 'x' || nx == 'X') {
+            bump_char(p);
+            var digits: usize = 0;
+            for (p.pos < p.len && (is_hex(p.src[p.pos]) || p.src[p.pos] == '_')) {
+                if (is_hex(p.src[p.pos])) { digits = digits + 1; }
+                bump_char(p);
+            }
+            if (digits == 0) {
+                set_err(p, s_line, s_col, "expected hex digits after 0x");
+                ret false;
+            }
+            for (p.pos < p.len && is_alnum(p.src[p.pos])) { bump_char(p); }
+            ret true;
+        }
+        if (nx == 'b' || nx == 'B') {
+            bump_char(p);
+            var digits: usize = 0;
+            for (p.pos < p.len && (p.src[p.pos] == '0' || p.src[p.pos] == '1' || p.src[p.pos] == '_')) {
+                if (p.src[p.pos] != '_') { digits = digits + 1; }
+                bump_char(p);
+            }
+            if (digits == 0) {
+                set_err(p, s_line, s_col, "expected binary digits after 0b");
+                ret false;
+            }
+            for (p.pos < p.len && is_alnum(p.src[p.pos])) { bump_char(p); }
+            ret true;
+        }
+        if (nx == 'o' || nx == 'O') {
+            bump_char(p);
+            var digits: usize = 0;
+            for (p.pos < p.len && ((p.src[p.pos] >= '0' && p.src[p.pos] <= '7') || p.src[p.pos] == '_')) {
+                if (p.src[p.pos] != '_') { digits = digits + 1; }
+                bump_char(p);
+            }
+            if (digits == 0) {
+                set_err(p, s_line, s_col, "expected octal digits after 0o");
+                ret false;
+            }
+            for (p.pos < p.len && is_alnum(p.src[p.pos])) { bump_char(p); }
+            ret true;
+        }
+    }
+    for (p.pos < p.len && (is_digit(p.src[p.pos]) || p.src[p.pos] == '_')) {
+        bump_char(p);
+    }
+    if (p.pos + 1 < p.len && p.src[p.pos] == '.' && is_digit(p.src[p.pos + 1])) {
+        bump_char(p);
+        for (p.pos < p.len && (is_digit(p.src[p.pos]) || p.src[p.pos] == '_')) {
+            bump_char(p);
+        }
+    }
+    if (p.pos < p.len && (p.src[p.pos] == 'e' || p.src[p.pos] == 'E')) {
+        bump_char(p);
+        if (p.pos < p.len && (p.src[p.pos] == '+' || p.src[p.pos] == '-')) {
+            bump_char(p);
+        }
+        var edig: usize = 0;
+        for (p.pos < p.len && (is_digit(p.src[p.pos]) || p.src[p.pos] == '_')) {
+            if (is_digit(p.src[p.pos])) { edig = edig + 1; }
+            bump_char(p);
+        }
+        if (edig == 0) {
+            set_err(p, s_line, s_col, "expected exponent digits in float literal");
+            ret false;
+        }
+    }
+    for (p.pos < p.len && is_alnum(p.src[p.pos])) { bump_char(p); }
+    ret true;
+}
+
+fun next_tok(p: *Parser) {
+    if (p.has_err) {
+        p.cur.kind = TK_ERR;
+        ret;
+    }
+    skip_ws_and_comments(p);
+    val s_pos: usize = p.pos;
+    val s_line: i64 = p.line;
+    val s_col: i64 = p.col;
+    if (p.pos >= p.len) {
+        p.cur = Tok{kind: TK_EOF, start: s_pos, len: 0, line: s_line, col: s_col};
+        ret;
+    }
+    val c: u8 = p.src[p.pos];
+    if (is_alpha(c)) {
+        for (p.pos < p.len && is_alnum(p.src[p.pos])) { bump_char(p); }
+        p.cur = Tok{kind: TK_IDENT, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+        ret;
+    }
+    if (c == '$') {
+        bump_char(p);
+        for (p.pos < p.len && is_alnum(p.src[p.pos])) { bump_char(p); }
+        p.cur = Tok{kind: TK_DOLLAR, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+        ret;
+    }
+    if (is_digit(c)) {
+        if (!scan_number(p, s_line, s_col)) {
+            p.cur = Tok{kind: TK_ERR, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+            ret;
+        }
+        p.cur = Tok{kind: TK_NUMBER, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+        ret;
+    }
+    if (c == '"') {
+        if (!scan_string(p, '"', s_line, s_col)) {
+            p.cur = Tok{kind: TK_ERR, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+            ret;
+        }
+        p.cur = Tok{kind: TK_STRING, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+        ret;
+    }
+    if (c == '\'') {
+        if (!scan_string(p, '\'', s_line, s_col)) {
+            p.cur = Tok{kind: TK_ERR, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+            ret;
+        }
+        p.cur = Tok{kind: TK_CHAR, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+        ret;
+    }
+    if (c == '#' && p.pos + 1 < p.len && p.src[p.pos + 1] == '[') {
+        bump_char(p);
+        bump_char(p);
+        p.cur = Tok{kind: TK_HASH_LB, start: s_pos, len: 2, line: s_line, col: s_col};
+        ret;
+    }
+    bump_char(p);
+    var kind: u8 = TK_ERR;
+    if (c == '(') { kind = TK_LPAREN; }
+    or (c == ')') { kind = TK_RPAREN; }
+    or (c == '{') { kind = TK_LBRACE; }
+    or (c == '}') { kind = TK_RBRACE; }
+    or (c == '[') { kind = TK_LBRACK; }
+    or (c == ']') { kind = TK_RBRACK; }
+    or (c == ';') { kind = TK_SEMI; }
+    or (c == ',') { kind = TK_COMMA; }
+    or (c == '?') { kind = TK_QUEST; }
+    or (c == '@') { kind = TK_AT; }
+    or (c == '~') { kind = TK_TILDE; }
+    or (c == '*') { kind = TK_STAR; }
+    or (c == '+') { kind = TK_PLUS; }
+    or (c == '-') { kind = TK_MINUS; }
+    or (c == '^') { kind = TK_CARET; }
+    or (c == '/' || c == '%') { kind = TK_OP; }
+    or (c == ':') {
+        if (p.pos < p.len && p.src[p.pos] == ':') {
+            bump_char(p);
+            kind = TK_DCOLON;
+        }
+        or (p.pos < p.len && (p.src[p.pos] == '~' || p.src[p.pos] == '>')) {
+            bump_char(p);
+            kind = TK_BITCAST;
+        }
+        or { kind = TK_COLON; }
+    }
+    or (c == '.') {
+        if (p.pos < p.len && p.src[p.pos] == '.') {
+            bump_char(p);
+            if (p.pos < p.len && p.src[p.pos] == '.') {
+                bump_char(p);
+                kind = TK_ELLIPSIS;
+            }
+            or { kind = TK_DOTDOT; }
+        }
+        or { kind = TK_DOT; }
+    }
+    or (c == '=') {
+        if (p.pos < p.len && p.src[p.pos] == '=') {
+            bump_char(p);
+            kind = TK_OP;
+        }
+        or { kind = TK_EQ; }
+    }
+    or (c == '!') {
+        if (p.pos < p.len && p.src[p.pos] == '=') {
+            bump_char(p);
+            kind = TK_OP;
+        }
+        or { kind = TK_BANG; }
+    }
+    or (c == '&') {
+        if (p.pos < p.len && p.src[p.pos] == '&') {
+            bump_char(p);
+            kind = TK_OP;
+        }
+        or { kind = TK_AMP; }
+    }
+    or (c == '|') {
+        if (p.pos < p.len && p.src[p.pos] == '|') {
+            bump_char(p);
+            kind = TK_OP;
+        }
+        or { kind = TK_PIPE; }
+    }
+    or (c == '<') {
+        if (p.pos < p.len && (p.src[p.pos] == '=' || p.src[p.pos] == '<')) {
+            bump_char(p);
+            kind = TK_OP;
+        }
+        or { kind = TK_LT; }
+    }
+    or (c == '>') {
+        if (p.pos < p.len && (p.src[p.pos] == '=' || p.src[p.pos] == '>')) {
+            bump_char(p);
+            kind = TK_OP;
+        }
+        or { kind = TK_GT; }
+    }
+    or {
+        set_err(p, s_line, s_col, "unexpected character in Mach source");
+    }
+    p.cur = Tok{kind: kind, start: s_pos, len: p.pos - s_pos, line: s_line, col: s_col};
+}
+
+fun expect(p: *Parser, kind: u8, msg: str) bool {
+    if (p.cur.kind != kind) {
+        err_here(p, msg);
+        ret false;
+    }
+    next_tok(p);
+    ret !p.has_err;
+}
+
+fun enter(p: *Parser) bool {
+    p.depth = p.depth + 1;
+    if (p.depth > MAX_DEPTH) {
+        err_here(p, "syntax nesting exceeds limit");
+        ret false;
+    }
+    ret true;
+}
+
+fun leave(p: *Parser) {
+    if (p.depth > 0) { p.depth = p.depth - 1; }
+}
+
+fun skip_balanced_bracks(p: *Parser) bool {
+    if (!expect(p, TK_LBRACK, "expected '['")) { ret false; }
+    var d: i64 = 1;
+    for (d > 0 && p.cur.kind != TK_EOF && !p.has_err) {
+        if (p.cur.kind == TK_LBRACK || p.cur.kind == TK_HASH_LB) { d = d + 1; }
+        or (p.cur.kind == TK_RBRACK) { d = d - 1; }
+        next_tok(p);
+    }
+    if (d != 0) {
+        err_here(p, "unclosed '['");
+        ret false;
+    }
+    ret !p.has_err;
+}
+
+fun parse_attrs(p: *Parser) bool {
+    for (p.cur.kind == TK_HASH_LB && !p.has_err) {
+        next_tok(p);
+        var d: i64 = 1;
+        for (d > 0 && p.cur.kind != TK_EOF && !p.has_err) {
+            if (p.cur.kind == TK_LBRACK || p.cur.kind == TK_HASH_LB) { d = d + 1; }
+            or (p.cur.kind == TK_RBRACK) { d = d - 1; }
+            next_tok(p);
+        }
+        if (d != 0) {
+            err_here(p, "unclosed attribute '#['");
+            ret false;
+        }
+    }
+    ret !p.has_err;
+}
+
+fun parse_type(p: *Parser) bool {
+    if (!enter(p)) { ret false; }
+    if (!parse_attrs(p)) { leave(p); ret false; }
+    if (p.cur.kind == TK_STAR || p.cur.kind == TK_CARET) {
+        next_tok(p);
+        val ok: bool = parse_type(p);
+        leave(p);
+        ret ok;
+    }
+    if (p.cur.kind == TK_LBRACK) {
+        next_tok(p);
+        if (p.cur.kind != TK_RBRACK) {
+            if (!parse_expr(p)) { leave(p); ret false; }
+        }
+        if (!expect(p, TK_RBRACK, "expected ']' in array type")) { leave(p); ret false; }
+        val ok: bool = parse_type(p);
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "fun")) {
+        next_tok(p);
+        if (!expect(p, TK_LPAREN, "expected '(' in function type")) { leave(p); ret false; }
+        for (p.cur.kind != TK_RPAREN && p.cur.kind != TK_EOF && !p.has_err) {
+            if (p.cur.kind == TK_ELLIPSIS) {
+                next_tok(p);
+            }
+            or {
+                if (!parse_type(p)) { leave(p); ret false; }
+            }
+            if (p.cur.kind == TK_COMMA) { next_tok(p); }
+            or { brk; }
+        }
+        if (!expect(p, TK_RPAREN, "expected ')' in function type")) { leave(p); ret false; }
+        if (is_type_start(p)) {
+            if (!parse_type(p)) { leave(p); ret false; }
+        }
+        leave(p);
+        ret !p.has_err;
+    }
+    if (tok_is(p, "rec") || tok_is(p, "uni")) {
+        next_tok(p);
+        if (p.cur.kind == TK_LBRACE) {
+            next_tok(p);
+            for (p.cur.kind != TK_RBRACE && p.cur.kind != TK_EOF && !p.has_err) {
+                if (!parse_attrs(p)) { leave(p); ret false; }
+                if (p.cur.kind != TK_IDENT) {
+                    err_here(p, "expected field name");
+                    leave(p);
+                    ret false;
+                }
+                next_tok(p);
+                if (!expect(p, TK_COLON, "expected ':' after field name")) { leave(p); ret false; }
+                if (!parse_type(p)) { leave(p); ret false; }
+                if (!expect(p, TK_SEMI, "expected ';' after field declaration")) { leave(p); ret false; }
+            }
+            val ok: bool = expect(p, TK_RBRACE, "expected '}' to close inline record/union type");
+            leave(p);
+            ret ok;
+        }
+        leave(p);
+        ret !p.has_err;
+    }
+    if (tok_is(p, "tag")) {
+        next_tok(p);
+        if (p.cur.kind == TK_COLON || p.cur.kind == TK_LBRACE) {
+            if (p.cur.kind == TK_COLON) {
+                next_tok(p);
+                if (!parse_type(p)) { leave(p); ret false; }
+            }
+            if (!expect(p, TK_LBRACE, "expected '{' in inline tag type")) { leave(p); ret false; }
+            for (p.cur.kind != TK_RBRACE && p.cur.kind != TK_EOF && !p.has_err) {
+                if (p.cur.kind != TK_IDENT) {
+                    err_here(p, "expected tag variant name");
+                    leave(p);
+                    ret false;
+                }
+                next_tok(p);
+                if (p.cur.kind == TK_COLON) {
+                    next_tok(p);
+                    if (!parse_type(p)) { leave(p); ret false; }
+                }
+                if (!expect(p, TK_SEMI, "expected ';' after tag variant")) { leave(p); ret false; }
+            }
+            val ok: bool = expect(p, TK_RBRACE, "expected '}' to close inline tag type");
+            leave(p);
+            ret ok;
+        }
+        leave(p);
+        ret !p.has_err;
+    }
+    if (p.cur.kind == TK_IDENT || p.cur.kind == TK_DOLLAR) {
+        next_tok(p);
+        for (p.cur.kind == TK_DOT && !p.has_err) {
+            next_tok(p);
+            if (p.cur.kind != TK_IDENT) {
+                err_here(p, "expected identifier after '.' in type");
+                leave(p);
+                ret false;
+            }
+            next_tok(p);
+        }
+        if (p.cur.kind == TK_LBRACK) {
+            next_tok(p);
+            for (p.cur.kind != TK_RBRACK && p.cur.kind != TK_EOF && !p.has_err) {
+                if (!parse_type_or_expr_arg(p)) { leave(p); ret false; }
+                if (p.cur.kind == TK_COMMA) { next_tok(p); }
+                or { brk; }
+            }
+            if (!expect(p, TK_RBRACK, "expected ']' in generic type arguments")) { leave(p); ret false; }
+        }
+        leave(p);
+        ret !p.has_err;
+    }
+    err_here(p, "expected type");
+    leave(p);
+    ret false;
+}
+
+fun parse_type_or_expr_arg(p: *Parser) bool {
+    if (p.cur.kind == TK_STAR || p.cur.kind == TK_CARET || p.cur.kind == TK_LBRACK || tok_is(p, "fun") || p.cur.kind == TK_HASH_LB) {
+        ret parse_type(p);
+    }
+    ret parse_expr(p);
+}
+
+fun is_type_start(p: *Parser) bool {
+    if (p.cur.kind == TK_STAR || p.cur.kind == TK_CARET || p.cur.kind == TK_LBRACK || p.cur.kind == TK_HASH_LB) { ret true; }
+    if (p.cur.kind == TK_IDENT || p.cur.kind == TK_DOLLAR) {
+        if (tok_is(p, "if") || tok_is(p, "or") || tok_is(p, "for") || tok_is(p, "ret") || tok_is(p, "brk") || tok_is(p, "cnt")) {
+            ret false;
+        }
+        ret true;
+    }
+    ret false;
+}
+
+fun is_bin_op(k: u8) bool {
+    ret k == TK_OP || k == TK_STAR || k == TK_PLUS || k == TK_MINUS ||
+        k == TK_AMP || k == TK_PIPE || k == TK_CARET || k == TK_LT || k == TK_GT;
+}
+
+fun parse_brace_init(p: *Parser) bool {
+    if (!expect(p, TK_LBRACE, "expected '{'")) { ret false; }
+    for (p.cur.kind != TK_RBRACE && p.cur.kind != TK_EOF && !p.has_err) {
+        if (!parse_expr(p)) { ret false; }
+        if (p.cur.kind == TK_COLON) {
+            next_tok(p);
+            if (!parse_expr(p)) { ret false; }
+        }
+        if (p.cur.kind == TK_COMMA) { next_tok(p); }
+        or { brk; }
+    }
+    ret expect(p, TK_RBRACE, "expected '}' in composite literal");
+}
+
+fun parse_primary(p: *Parser) bool {
+    if (!enter(p)) { ret false; }
+    if (p.cur.kind == TK_NUMBER || p.cur.kind == TK_STRING || p.cur.kind == TK_CHAR) {
+        next_tok(p);
+        leave(p);
+        ret true;
+    }
+    if (p.cur.kind == TK_IDENT || p.cur.kind == TK_DOLLAR) {
+        next_tok(p);
+        leave(p);
+        ret true;
+    }
+    if (p.cur.kind == TK_LPAREN) {
+        next_tok(p);
+        if (!parse_expr(p)) { leave(p); ret false; }
+        val ok: bool = expect(p, TK_RPAREN, "expected ')' after expression");
+        leave(p);
+        ret ok;
+    }
+    if (p.cur.kind == TK_LBRACK) {
+        # array literal: [N]T{...} or [_]T{...}
+        if (!parse_type(p)) { leave(p); ret false; }
+        if (p.cur.kind == TK_LBRACE) {
+            val ok: bool = parse_brace_init(p);
+            leave(p);
+            ret ok;
+        }
+        leave(p);
+        ret !p.has_err;
+    }
+    if (p.cur.kind == TK_LBRACE) {
+        val ok: bool = parse_brace_init(p);
+        leave(p);
+        ret ok;
+    }
+    err_here(p, "expected expression");
+    leave(p);
+    ret false;
+}
+
+fun parse_unary(p: *Parser) bool {
+    if (!enter(p)) { ret false; }
+    if (p.cur.kind == TK_MINUS || p.cur.kind == TK_BANG || p.cur.kind == TK_TILDE ||
+        p.cur.kind == TK_QUEST || p.cur.kind == TK_AT || p.cur.kind == TK_PLUS ||
+        tok_is(p, "sel")) {
+        next_tok(p);
+        val ok: bool = parse_unary(p);
+        leave(p);
+        ret ok;
+    }
+    if (!parse_primary(p)) { leave(p); ret false; }
+    for (!p.has_err) {
+        if (p.cur.kind == TK_DOT) {
+            next_tok(p);
+            if (p.cur.kind == TK_LBRACK) {
+                next_tok(p);
+                if (!parse_expr(p)) { leave(p); ret false; }
+                if (!expect(p, TK_RBRACK, "expected ']' after field selector")) { leave(p); ret false; }
+                cnt;
+            }
+            if (p.cur.kind != TK_IDENT && p.cur.kind != TK_NUMBER) {
+                err_here(p, "expected member name after '.'");
+                leave(p);
+                ret false;
+            }
+            next_tok(p);
+            cnt;
+        }
+        if (p.cur.kind == TK_LPAREN) {
+            next_tok(p);
+            for (p.cur.kind != TK_RPAREN && p.cur.kind != TK_EOF && !p.has_err) {
+                if (!parse_type_or_expr_arg(p)) { leave(p); ret false; }
+                if (p.cur.kind == TK_ELLIPSIS) { next_tok(p); }
+                if (p.cur.kind == TK_COMMA) { next_tok(p); }
+                or { brk; }
+            }
+            if (!expect(p, TK_RPAREN, "expected ')' after arguments")) { leave(p); ret false; }
+            cnt;
+        }
+        if (p.cur.kind == TK_LBRACK) {
+            next_tok(p);
+            for (p.cur.kind != TK_RBRACK && p.cur.kind != TK_EOF && !p.has_err) {
+                if (!parse_type_or_expr_arg(p)) { leave(p); ret false; }
+                if (p.cur.kind == TK_COMMA) { next_tok(p); }
+                or { brk; }
+            }
+            if (!expect(p, TK_RBRACK, "expected ']'")) { leave(p); ret false; }
+            cnt;
+        }
+        if (p.cur.kind == TK_DCOLON || p.cur.kind == TK_BITCAST) {
+            next_tok(p);
+            if (!parse_type(p)) { leave(p); ret false; }
+            cnt;
+        }
+        if (p.cur.kind == TK_LBRACE && !p.no_brace) {
+            if (!parse_brace_init(p)) { leave(p); ret false; }
+            cnt;
+        }
+        if (p.cur.kind == TK_ELLIPSIS) {
+            next_tok(p);
+            cnt;
+        }
+        brk;
+    }
+    leave(p);
+    ret !p.has_err;
+}
+
+fun parse_expr(p: *Parser) bool {
+    if (!parse_unary(p)) { ret false; }
+    for (is_bin_op(p.cur.kind) && !p.has_err) {
+        next_tok(p);
+        if (!parse_unary(p)) { ret false; }
+    }
+    ret !p.has_err;
+}
+
+fun parse_var_decl(p: *Parser) bool {
+    next_tok(p); # val or var
+    if (p.cur.kind != TK_IDENT) {
+        err_here(p, "expected binding name");
+        ret false;
+    }
+    next_tok(p);
+    if (p.cur.kind == TK_COLON) {
+        next_tok(p);
+        if (!parse_type(p)) { ret false; }
+    }
+    if (p.cur.kind == TK_EQ) {
+        next_tok(p);
+        if (!parse_expr(p)) { ret false; }
+    }
+    ret expect(p, TK_SEMI, "expected ';' after declaration");
+}
+
+fun parse_use_or_fwd(p: *Parser) bool {
+    next_tok(p); # use or fwd
+    if (p.cur.kind != TK_IDENT) {
+        err_here(p, "expected module or symbol path");
+        ret false;
+    }
+    next_tok(p);
+    if (p.cur.kind == TK_COLON) {
+        next_tok(p);
+        if (p.cur.kind != TK_IDENT) {
+            err_here(p, "expected module path after ':'");
+            ret false;
+        }
+        next_tok(p);
+    }
+    for (p.cur.kind == TK_DOT && !p.has_err) {
+        next_tok(p);
+        if (p.cur.kind != TK_IDENT) {
+            err_here(p, "expected identifier after '.'");
+            ret false;
+        }
+        next_tok(p);
+    }
+    ret expect(p, TK_SEMI, "expected ';' after use/fwd");
+}
+
+fun parse_rec_or_uni(p: *Parser) bool {
+    next_tok(p); # rec or uni
+    if (p.cur.kind != TK_IDENT) {
+        err_here(p, "expected record/union name");
+        ret false;
+    }
+    next_tok(p);
+    if (p.cur.kind == TK_LBRACK) {
+        if (!skip_balanced_bracks(p)) { ret false; }
+    }
+    if (!expect(p, TK_LBRACE, "expected '{' in record/union declaration")) { ret false; }
+    for (p.cur.kind != TK_RBRACE && p.cur.kind != TK_EOF && !p.has_err) {
+        if (!parse_attrs(p)) { ret false; }
+        if (p.cur.kind != TK_IDENT) {
+            err_here(p, "expected field name");
+            ret false;
+        }
+        next_tok(p);
+        if (!expect(p, TK_COLON, "expected ':' after field name")) { ret false; }
+        if (!parse_type(p)) { ret false; }
+        if (!expect(p, TK_SEMI, "expected ';' after field declaration")) { ret false; }
+    }
+    ret expect(p, TK_RBRACE, "expected '}' to close record/union");
+}
+
+fun parse_tag_decl(p: *Parser) bool {
+    next_tok(p); # tag
+    if (p.cur.kind != TK_IDENT) {
+        err_here(p, "expected tag name");
+        ret false;
+    }
+    next_tok(p);
+    if (p.cur.kind == TK_LBRACK) {
+        if (!skip_balanced_bracks(p)) { ret false; }
+    }
+    if (p.cur.kind == TK_COLON) {
+        next_tok(p);
+        if (!parse_type(p)) { ret false; }
+    }
+    if (!expect(p, TK_LBRACE, "expected '{' in tag declaration")) { ret false; }
+    for (p.cur.kind != TK_RBRACE && p.cur.kind != TK_EOF && !p.has_err) {
+        if (p.cur.kind != TK_IDENT) {
+            err_here(p, "expected tag variant name");
+            ret false;
+        }
+        next_tok(p);
+        if (p.cur.kind == TK_COLON) {
+            next_tok(p);
+            if (!parse_type(p)) { ret false; }
+        }
+        if (!expect(p, TK_SEMI, "expected ';' after tag variant")) { ret false; }
+    }
+    ret expect(p, TK_RBRACE, "expected '}' to close tag");
+}
+
+fun parse_def_decl(p: *Parser) bool {
+    next_tok(p); # def
+    if (p.cur.kind != TK_IDENT) {
+        err_here(p, "expected type alias name");
+        ret false;
+    }
+    next_tok(p);
+    if (p.cur.kind == TK_LBRACK) {
+        if (!skip_balanced_bracks(p)) { ret false; }
+    }
+    if (!expect(p, TK_COLON, "expected ':' in def declaration")) { ret false; }
+    if (!parse_type(p)) { ret false; }
+    ret expect(p, TK_SEMI, "expected ';' after def declaration");
+}
+
+fun parse_params(p: *Parser) bool {
+    if (!expect(p, TK_LPAREN, "expected '(' for parameter list")) { ret false; }
+    for (p.cur.kind != TK_RPAREN && p.cur.kind != TK_EOF && !p.has_err) {
+        if (p.cur.kind == TK_ELLIPSIS) {
+            next_tok(p);
+        }
+        or {
+            if (p.cur.kind != TK_IDENT && p.cur.kind != TK_DOLLAR) {
+                err_here(p, "expected parameter name");
+                ret false;
+            }
+            next_tok(p);
+            if (p.cur.kind == TK_COLON) {
+                next_tok(p);
+                if (p.cur.kind == TK_ELLIPSIS) {
+                    next_tok(p);
+                }
+                or {
+                    if (!parse_type(p)) { ret false; }
+                }
+            }
+        }
+        if (p.cur.kind == TK_COMMA) { next_tok(p); }
+        or { brk; }
+    }
+    ret expect(p, TK_RPAREN, "expected ')' after parameter list");
+}
+
+fun parse_fun_decl(p: *Parser, is_ext: bool) bool {
+    next_tok(p); # fun
+    if (p.cur.kind != TK_IDENT) {
+        err_here(p, "expected function name");
+        ret false;
+    }
+    next_tok(p);
+    if (p.cur.kind == TK_LBRACK) {
+        if (!skip_balanced_bracks(p)) { ret false; }
+    }
+    if (!parse_params(p)) { ret false; }
+    if (p.cur.kind != TK_LBRACE && p.cur.kind != TK_SEMI) {
+        if (!parse_type(p)) { ret false; }
+    }
+    if (is_ext || p.cur.kind == TK_SEMI) {
+        ret expect(p, TK_SEMI, "expected ';' after external function declaration");
+    }
+    ret parse_block(p);
+}
+
+fun parse_asm_block(p: *Parser) bool {
+    next_tok(p); # asm
+    for ((p.cur.kind == TK_IDENT || p.cur.kind == TK_STRING || p.cur.kind == TK_MINUS || p.cur.kind == TK_NUMBER || p.cur.kind == TK_DOT || p.cur.kind == TK_COMMA) && !p.has_err) {
+        next_tok(p);
+    }
+    if (p.cur.kind == TK_LPAREN) {
+        next_tok(p);
+        var dp: i64 = 1;
+        for (dp > 0 && p.cur.kind != TK_EOF && !p.has_err) {
+            if (p.cur.kind == TK_LPAREN) { dp = dp + 1; }
+            or (p.cur.kind == TK_RPAREN) { dp = dp - 1; }
+            next_tok(p);
+        }
+        if (dp != 0) {
+            err_here(p, "unclosed '(' in asm");
+            ret false;
+        }
+    }
+    if (p.cur.kind != TK_LBRACE) {
+        err_here(p, "expected '{' in asm block");
+        ret false;
+    }
+    val open_line: i64 = p.cur.line;
+    val open_col: i64 = p.cur.col;
+    var db: i64 = 1;
+    for (db > 0 && p.pos < p.len) {
+        val c: u8 = p.src[p.pos];
+        if (c == '/' && p.pos + 1 < p.len && p.src[p.pos + 1] == '/') {
+            for (p.pos < p.len && p.src[p.pos] != '\n') { bump_char(p); }
+            cnt;
+        }
+        if (c == '"') {
+            if (!scan_string(p, '"', p.line, p.col)) { ret false; }
+            cnt;
+        }
+        if (c == '{') { db = db + 1; }
+        or (c == '}') { db = db - 1; }
+        bump_char(p);
+    }
+    if (db != 0) {
+        set_err(p, open_line, open_col, "unclosed '{' in asm block");
+        ret false;
+    }
+    next_tok(p);
+    ret !p.has_err;
+}
+
+fun parse_comptime_if(p: *Parser, top_level: bool) bool {
+    next_tok(p); # $if
+    if (!expect(p, TK_LPAREN, "expected '(' after $if")) { ret false; }
+    if (!parse_expr(p)) { ret false; }
+    if (!expect(p, TK_RPAREN, "expected ')' after $if condition")) { ret false; }
+    if (top_level) {
+        if (!parse_top_block(p)) { ret false; }
+    }
+    or {
+        if (!parse_block(p)) { ret false; }
+    }
+    for (tok_is(p, "$or") && !p.has_err) {
+        next_tok(p);
+        if (p.cur.kind == TK_LPAREN) {
+            next_tok(p);
+            if (!parse_expr(p)) { ret false; }
+            if (!expect(p, TK_RPAREN, "expected ')' after $or condition")) { ret false; }
+        }
+        if (top_level) {
+            if (!parse_top_block(p)) { ret false; }
+        }
+        or {
+            if (!parse_block(p)) { ret false; }
+        }
+    }
+    ret !p.has_err;
+}
+
+fun parse_stmt(p: *Parser) bool {
+    if (!enter(p)) { ret false; }
+    if (!parse_attrs(p)) { leave(p); ret false; }
+    if (tok_is(p, "val") || tok_is(p, "var")) {
+        val ok: bool = parse_var_decl(p);
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "ret")) {
+        next_tok(p);
+        if (p.cur.kind != TK_SEMI) {
+            if (!parse_expr(p)) { leave(p); ret false; }
+        }
+        val ok: bool = expect(p, TK_SEMI, "expected ';' after ret");
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "brk") || tok_is(p, "cnt")) {
+        next_tok(p);
+        val ok: bool = expect(p, TK_SEMI, "expected ';' after brk/cnt");
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "if")) {
+        next_tok(p);
+        if (!expect(p, TK_LPAREN, "expected '(' after if")) { leave(p); ret false; }
+        if (!parse_expr(p)) { leave(p); ret false; }
+        if (!expect(p, TK_RPAREN, "expected ')' after if condition")) { leave(p); ret false; }
+        if (!parse_block(p)) { leave(p); ret false; }
+        for (tok_is(p, "or") && !p.has_err) {
+            next_tok(p);
+            if (p.cur.kind == TK_LPAREN) {
+                next_tok(p);
+                if (!parse_expr(p)) { leave(p); ret false; }
+                if (!expect(p, TK_RPAREN, "expected ')' after or condition")) { leave(p); ret false; }
+            }
+            if (!parse_block(p)) { leave(p); ret false; }
+        }
+        leave(p);
+        ret !p.has_err;
+    }
+    if (tok_is(p, "for")) {
+        next_tok(p);
+        if (p.cur.kind == TK_LPAREN) {
+            next_tok(p);
+            if (p.cur.kind != TK_RPAREN) {
+                if (!parse_expr(p)) { leave(p); ret false; }
+            }
+            if (!expect(p, TK_RPAREN, "expected ')' after for condition")) { leave(p); ret false; }
+        }
+        val ok: bool = parse_block(p);
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "fin")) {
+        next_tok(p);
+        if (p.cur.kind == TK_LBRACE) {
+            val ok: bool = parse_block(p);
+            leave(p);
+            ret ok;
+        }
+        val ok: bool = parse_stmt(p);
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "asm")) {
+        val ok: bool = parse_asm_block(p);
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "$if")) {
+        val ok: bool = parse_comptime_if(p, false);
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "$each")) {
+        next_tok(p);
+        if (p.cur.kind != TK_IDENT) {
+            err_here(p, "expected loop variable after $each");
+            leave(p);
+            ret false;
+        }
+        next_tok(p);
+        if (tok_is(p, "in")) { next_tok(p); }
+        val prev_nb: bool = p.no_brace;
+        p.no_brace = true;
+        val eok: bool = parse_expr(p);
+        p.no_brace = prev_nb;
+        if (!eok) { leave(p); ret false; }
+        val ok: bool = parse_block(p);
+        leave(p);
+        ret ok;
+    }
+    if (tok_is(p, "$error")) {
+        next_tok(p);
+        if (!expect(p, TK_LPAREN, "expected '(' after $error")) { leave(p); ret false; }
+        if (!parse_expr(p)) { leave(p); ret false; }
+        if (!expect(p, TK_RPAREN, "expected ')' after $error argument")) { leave(p); ret false; }
+        val ok: bool = expect(p, TK_SEMI, "expected ';' after $error");
+        leave(p);
+        ret ok;
+    }
+    if (p.cur.kind == TK_LBRACE) {
+        val ok: bool = parse_block(p);
+        leave(p);
+        ret ok;
+    }
+    if (!parse_expr(p)) { leave(p); ret false; }
+    if (p.cur.kind == TK_EQ) {
+        next_tok(p);
+        if (!parse_expr(p)) { leave(p); ret false; }
+    }
+    val ok: bool = expect(p, TK_SEMI, "expected ';' after statement");
+    leave(p);
+    ret ok;
+}
+
+fun parse_block(p: *Parser) bool {
+    if (!expect(p, TK_LBRACE, "expected '{'")) { ret false; }
+    for (p.cur.kind != TK_RBRACE && p.cur.kind != TK_EOF && !p.has_err) {
+        if (!parse_stmt(p)) { ret false; }
+    }
+    ret expect(p, TK_RBRACE, "expected '}' to close block");
+}
+
+fun parse_top_item(p: *Parser) bool {
+    if (!parse_attrs(p)) { ret false; }
+    if (tok_is(p, "$if")) {
+        ret parse_comptime_if(p, true);
+    }
+    if (tok_is(p, "$error")) {
+        next_tok(p);
+        if (!expect(p, TK_LPAREN, "expected '(' after $error")) { ret false; }
+        if (!parse_expr(p)) { ret false; }
+        if (!expect(p, TK_RPAREN, "expected ')' after $error argument")) { ret false; }
+        ret expect(p, TK_SEMI, "expected ';' after $error");
+    }
+    if (tok_is(p, "pub")) {
+        next_tok(p);
+    }
+    if (tok_is(p, "use") || tok_is(p, "fwd")) { ret parse_use_or_fwd(p); }
+    if (tok_is(p, "val") || tok_is(p, "var")) { ret parse_var_decl(p); }
+    if (tok_is(p, "rec") || tok_is(p, "uni")) { ret parse_rec_or_uni(p); }
+    if (tok_is(p, "tag")) { ret parse_tag_decl(p); }
+    if (tok_is(p, "def")) { ret parse_def_decl(p); }
+    if (tok_is(p, "fun")) { ret parse_fun_decl(p, false); }
+    if (tok_is(p, "ext")) {
+        next_tok(p);
+        if (p.cur.kind == TK_STRING) { next_tok(p); }
+        if (tok_is(p, "fun")) { ret parse_fun_decl(p, true); }
+        if (tok_is(p, "val") || tok_is(p, "var")) { ret parse_var_decl(p); }
+        err_here(p, "expected fun, val, or var after ext");
+        ret false;
+    }
+    if (tok_is(p, "test")) {
+        next_tok(p);
+        if (p.cur.kind != TK_IDENT && p.cur.kind != TK_STRING) {
+            err_here(p, "expected test name");
+            ret false;
+        }
+        next_tok(p);
+        ret parse_block(p);
+    }
+    err_here(p, "unexpected token at top level of Mach file");
+    ret false;
+}
+
+fun parse_top_block(p: *Parser) bool {
+    if (!expect(p, TK_LBRACE, "expected '{'")) { ret false; }
+    for (p.cur.kind != TK_RBRACE && p.cur.kind != TK_EOF && !p.has_err) {
+        if (!parse_top_item(p)) { ret false; }
+    }
+    ret expect(p, TK_RBRACE, "expected '}'");
+}
+
+# validate Mach source bytes in-process
+pub fun check_bytes(data: *u8, len: usize) CheckResult {
+    var p: Parser;
+    p.src = data;
+    p.len = len;
+    p.pos = 0;
+    p.line = 1;
+    p.col = 1;
+    p.has_err = false;
+    p.err_line = 0;
+    p.err_col = 0;
+    p.err_msg = nil;
+    p.depth = 0;
+    if (data == nil || len == 0) {
+        ret CheckResult{ok: true, line: 0, col: 0, msg: nil};
+    }
+    # skip UTF-8 BOM if present
+    if (len >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
+        p.pos = 3;
+    }
+    next_tok(?p);
+    for (p.cur.kind != TK_EOF && !p.has_err) {
+        if (!parse_top_item(?p)) { brk; }
+    }
+    if (p.has_err) {
+        ret CheckResult{ok: false, line: p.err_line, col: p.err_col, msg: p.err_msg};
+    }
+    ret CheckResult{ok: true, line: 0, col: 0, msg: nil};
+}
+
+use std.system.capability;
+
+$if (capability.HOSTED) {
+    use std.types.string.str_len;
+
+    test mach_check__valid_and_invalid {
+        val good: str = "use std.types.size.usize;\n#[cold]\npub fun add(a: i64, b: i64) i64 {\n    val c: i64 = a + b;\n    if (c > 0) { ret c; }\n    or { ret 0; }\n}\n";
+        val r1: CheckResult = check_bytes(good, str_len(good));
+        if (!r1.ok) { ret 1; }
+
+        val bad_semi: str = "pub fun broken() i64 {\n    val x: i64 = 1\n    ret x;\n}\n";
+        val r2: CheckResult = check_bytes(bad_semi, str_len(bad_semi));
+        if (r2.ok || r2.line != 3) { ret 2; }
+
+        val bad_str: str = "val s: str = \"unterminated;\n";
+        val r3: CheckResult = check_bytes(bad_str, str_len(bad_str));
+        if (r3.ok || r3.line != 1) { ret 3; }
+
+        val bad_brace: str = "pub fun f() {\n    if (true) {\n        ret;\n}\n";
+        val r4: CheckResult = check_bytes(bad_brace, str_len(bad_brace));
+        if (r4.ok) { ret 4; }
+
+        val bad_top: str = "not_a_decl 123;\n";
+        val r5: CheckResult = check_bytes(bad_top, str_len(bad_top));
+        if (r5.ok || r5.line != 1) { ret 5; }
+
+        val bad_expr: str = "pub fun f() i64 { val x: i64 = ; ret x; }\n";
+        val r6: CheckResult = check_bytes(bad_expr, str_len(bad_expr));
+        if (r6.ok || r6.line != 1) { ret 6; }
+
+        ret 0;
+    }
+}

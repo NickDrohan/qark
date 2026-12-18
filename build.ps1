@@ -14,6 +14,11 @@ foreach ($dir in @("out\windows-x86_64\debug\bin", "out\windows-x86_64\release\b
     }
 }
 
+if (-not (Test-Path "dep\std") -or -not (Test-Path "dep\json") -or -not (Test-Path "dep\toml") -or -not (Test-Path "dep\crypto")) {
+    mach dep pull .
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 mach build . -a qark -a qa
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 mach build . -a qark -a qa --profile release

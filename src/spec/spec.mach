@@ -22,7 +22,7 @@
 # hash so the executor can verify what it received.
 
 use std.collections.vector;
-use std.data.json;
+use json: json.lib.json;
 use std.filesystem;
 use io_error: std.io.error;
 use std.types.bool.bool;
@@ -135,6 +135,7 @@ pub rec Spec {
     unknown_fld:  str;
 }
 
+#[cold]
 fun fail(e: *Err, code: str, msg: str, field: str) bool {
     e.code = code;
     e.msg = msg;
@@ -169,7 +170,7 @@ fun cat3(a: *A.Allocator, p1: str, p2: str, p3: str) str {
 
 # 1 decoded into out, 0 absent, -1 not a string, -2 out of memory
 fun fstr(a: *A.Allocator, obj: *json.Value, key: str, out: **u8, n: *usize) i64 {
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel f.some) { ret 0; }
     if (!json.value_is_string(f.some)) { ret -1; }
     var raw_n: usize = 0;
@@ -201,7 +202,7 @@ fun decode_value(a: *A.Allocator, v: *json.Value, out: **u8, n: *usize) bool {
 
 # 1 true, 0 false or absent, -1 not a boolean
 fun fbool(obj: *json.Value, key: str) i64 {
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (!sel f.some) { ret 0; }
     if (!json.value_is_bool(f.some)) { ret -1; }
     if (json.value_bool(f.some)) { ret 1; }
@@ -229,22 +230,24 @@ pub fun lang_of(rel: str) str {
     val ext: str = path.extension(rel);
     if (ext == nil) { ret nil; }
     if (ext_is(ext, "py") || ext_is(ext, "pyw")) { ret "python"; }
-    if (ext_is(ext, "js") || ext_is(ext, "cjs") || ext_is(ext, "mjs")) { ret "node"; }
+    if (ext_is(ext, "js") || ext_is(ext, "cjs") || ext_is(ext, "mjs") || ext_is(ext, "ts") || ext_is(ext, "mts") || ext_is(ext, "cts")) { ret "node"; }
     if (ext_is(ext, "ps1") || ext_is(ext, "psm1")) { ret "powershell"; }
     if (ext_is(ext, "sh") || ext_is(ext, "bash")) { ret "bash"; }
     if (ext_is(ext, "json")) { ret "json"; }
     if (ext_is(ext, "toml")) { ret "toml"; }
+    if (ext_is(ext, "mach")) { ret "mach"; }
     ret nil;
 }
 
 # the canonical checker name for a spec's check field, or nil when unknown
 fun checker_name(s: str) str {
     if (util.eq(s, "python") || util.eq(s, "py")) { ret "python"; }
-    if (util.eq(s, "node") || util.eq(s, "javascript") || util.eq(s, "js")) { ret "node"; }
+    if (util.eq(s, "node") || util.eq(s, "javascript") || util.eq(s, "js") || util.eq(s, "typescript") || util.eq(s, "ts")) { ret "node"; }
     if (util.eq(s, "powershell") || util.eq(s, "pwsh") || util.eq(s, "ps1")) { ret "powershell"; }
     if (util.eq(s, "bash") || util.eq(s, "sh")) { ret "bash"; }
     if (util.eq(s, "json")) { ret "json"; }
     if (util.eq(s, "toml")) { ret "toml"; }
+    if (util.eq(s, "mach")) { ret "mach"; }
     ret nil;
 }
 
@@ -688,7 +691,7 @@ fun top_key_warns(sp: *Spec, args: *json.Value, e: *Err) bool {
 fun file_key_warns(sp: *Spec, fv: *json.Value, rel: str, out: *vector.Vector[str], e: *Err) bool {
     val fkeys: [62]str = [62]str{"path", "glob", "text", "lines", "tmpl", "template", "json", "edits", "move", "delete", "mode", "expect", "check", "each", "with", "executable", "perm", "contract", "scope", "rebase", "base_text", "best_effort", "expect_signature", "symbol", "body", "signature", "rename", "find", "find_re", "replace", "insert_before", "insert_after", "auto_indent", "append", "prepend", "ex", "keys", "within", "occurrence", "all", "count", "dry_run", "diff", "preview", "stream", "validate", "project_check", "require_expect", "idempotency_key", "tag", "durable", "strict_spec", "root", "timeout_ms", "vars", "templates", "job", "dest", "prune", "run", "expand", "semantic"};
     if (!key_warns(sp, fv, ?fkeys[0], 62, rel, out, e)) { ret false; }
-    val ef: opt[*json.Value] = json.value_find(fv, "edits");
+    val ef: opt[*json.Value] = json.value_find(fv, "edits", 5);
     if (sel ef.some) {
         val ekeys: [21]str = [21]str{"find", "find_re", "replace", "lines", "with", "insert_before", "insert_after", "append", "prepend", "ex", "keys", "occurrence", "all", "count", "within", "symbol", "auto_indent", "body", "signature", "rename", "expect_signature"};
         if (json.value_is_array(ef.some)) {
@@ -753,7 +756,7 @@ fun parse_file_check(a: *A.Allocator, fv: *json.Value, fi: usize, deleting: bool
             or {
                 val canon_name: str = checker_name(cname);
                 if (canon_name == nil) {
-                    ret fail(e, "spec_check", "check must be true, false, strict, required, permissive, off, none, python, node, powershell, bash, json, or toml", at(a, fi, "check"));
+                    ret fail(e, "spec_check", "check must be true, false, strict, required, permissive, off, none, python, node, powershell, bash, json, toml, or mach", at(a, fi, "check"));
                 }
                 @io_lang = canon_name;
                 @out_policy = commit.CP_REQUIRED;
@@ -762,7 +765,7 @@ fun parse_file_check(a: *A.Allocator, fv: *json.Value, fi: usize, deleting: bool
         or { ret fail(e, "spec_type", "check must be a boolean, policy, or checker name", at(a, fi, "check")); }
     }
     or {
-        val present: opt[*json.Value] = json.value_find(fv, "check");
+        val present: opt[*json.Value] = json.value_find(fv, "check", 5);
         if (sel present.some) {
             if (cb == 0) {
                 @out_policy = commit.CP_OFF;
@@ -816,11 +819,16 @@ fun find_undo_version(a: *A.Allocator, root: str, rel: str, target_sha: str, out
     if (target_sha == nil || str_len(target_sha) != 64) { ret false; }
     val udir: res[str, A.Error] = pathx.native(a, root, ".qark/undo");
     if (sel udir.err) { ret false; }
-    val names: res[vector.Vector[str], filesystem.FsError] = filesystem.read_dir(a, udir.ok);
+    val names: res[vector.Vector[filesystem.Listed], filesystem.FsError] = filesystem.read_dir(a, udir.ok);
     if (sel names.err) { ret false; }
     var i: usize = 0;
     for (i < names.ok.len) {
-        val nm: str = names.ok.data[i];
+        val lent: filesystem.Listed = names.ok.data[i];
+        if (!sel lent.name) {
+            i = i + 1;
+            cnt;
+        }
+        val nm: str = lent.name;
         val nml: usize = str_len(nm);
         if (nml > 5 && nm[nml - 5] == '.' && nm[nml - 4] == 'j' && nm[nml - 3] == 's' && nm[nml - 2] == 'o' && nm[nml - 1] == 'n') {
             var pw: jw.Jw = jw.init(a);
@@ -833,7 +841,7 @@ fun find_undo_version(a: *A.Allocator, root: str, rel: str, target_sha: str, out
                     val parsed: res[json.Value, json.JsonError] = json.parse(stxt.ok, str_len(stxt.ok), a);
                     if (sel parsed.ok) {
                         var doc: json.Value = parsed.ok;
-                        val ff: opt[*json.Value] = json.value_find(?doc, "files");
+                        val ff: opt[*json.Value] = json.value_find(?doc, "files", 5);
                         if (sel ff.some) {
                             if (json.value_is_array(ff.some)) {
                                 var fi: usize = 0;
@@ -846,7 +854,7 @@ fun find_undo_version(a: *A.Allocator, root: str, rel: str, target_sha: str, out
                                             var psha: *u8 = nil;
                                             var pshan: usize = 0;
                                             if (fstr(a, fg.some, "prev_sha256", ?psha, ?pshan) == 1 && util.eq(psha, target_sha)) {
-                                                val otf: opt[*json.Value] = json.value_find(fg.some, "old_text");
+                                                val otf: opt[*json.Value] = json.value_find(fg.some, "old_text", 8);
                                                 if (sel otf.some) {
                                                     if (decode_value(a, otf.some, out_p, out_n) && verify_undo_blob_sha(@out_p, @out_n, target_sha)) { ret true; }
                                                 }
@@ -859,7 +867,7 @@ fun find_undo_version(a: *A.Allocator, root: str, rel: str, target_sha: str, out
                                             var nsha: *u8 = nil;
                                             var nshan: usize = 0;
                                             if (fstr(a, fg.some, "sha256", ?nsha, ?nshan) == 1 && util.eq(nsha, target_sha)) {
-                                                val ntf: opt[*json.Value] = json.value_find(fg.some, "new_text");
+                                                val ntf: opt[*json.Value] = json.value_find(fg.some, "new_text", 8);
                                                 if (sel ntf.some) {
                                                     if (decode_value(a, ntf.some, out_p, out_n) && verify_undo_blob_sha(@out_p, @out_n, target_sha)) { ret true; }
                                                 }
@@ -885,7 +893,7 @@ fun find_undo_version(a: *A.Allocator, root: str, rel: str, target_sha: str, out
 }
 
 fun is_line_range_edit(fv: *json.Value) bool {
-    val lf: opt[*json.Value] = json.value_find(fv, "lines");
+    val lf: opt[*json.Value] = json.value_find(fv, "lines", 5);
     if (!sel lf.some) { ret false; }
     if (!json.value_is_array(lf.some) || json.value_count(lf.some) != 2) { ret false; }
     val g0: opt[*json.Value] = json.value_get(lf.some, 0);
@@ -899,7 +907,7 @@ fun has_flat_edit(fv: *json.Value) bool {
     val keys: [9]str = [9]str{"find", "find_re", "symbol", "insert_before", "insert_after", "append", "prepend", "ex", "keys"};
     var i: usize = 0;
     for (i < 9) {
-        val f: opt[*json.Value] = json.value_find(fv, keys[i]);
+        val f: opt[*json.Value] = json.value_find(fv, keys[i], str_len(keys[i]));
         if (sel f.some) { ret true; }
         i = i + 1;
     }
@@ -911,7 +919,7 @@ fun count_sources(fv: *json.Value) i64 {
     val keys: [8]str = [8]str{"text", "lines", "tmpl", "template", "json", "edits", "move", "delete"};
     var i: usize = 0;
     for (i < 8) {
-        val f: opt[*json.Value] = json.value_find(fv, keys[i]);
+        val f: opt[*json.Value] = json.value_find(fv, keys[i], str_len(keys[i]));
         if (sel f.some) { n = n + 1; }
         i = i + 1;
     }
@@ -925,7 +933,7 @@ fun compile_one(sp: *Spec, fv: *json.Value, fi: usize, item: *json.Value, k: i64
     tmpl.ctx_init(?c);
     tmpl.ctx_push(?c, sp.vars);
     val flat_edit: bool = has_flat_edit(fv);
-    val with: opt[*json.Value] = json.value_find(fv, "with");
+    val with: opt[*json.Value] = json.value_find(fv, "with", 4);
     if (sel with.some) {
         if (json.value_is_object(with.some)) {
             tmpl.ctx_push(?c, with.some);
@@ -989,14 +997,14 @@ fun compile_one(sp: *Spec, fv: *json.Value, fi: usize, item: *json.Value, k: i64
     var moved_rel: str = nil;
     var deleting: bool = false;
 
-    val text_f: opt[*json.Value] = json.value_find(fv, "text");
-    val lines_f: opt[*json.Value] = json.value_find(fv, "lines");
-    val tmpl_f: opt[*json.Value] = json.value_find(fv, "tmpl");
-    val tname_f: opt[*json.Value] = json.value_find(fv, "template");
-    val json_f: opt[*json.Value] = json.value_find(fv, "json");
-    val edits_f: opt[*json.Value] = json.value_find(fv, "edits");
-    val move_f: opt[*json.Value] = json.value_find(fv, "move");
-    val del_f: opt[*json.Value] = json.value_find(fv, "delete");
+    val text_f: opt[*json.Value] = json.value_find(fv, "text", 4);
+    val lines_f: opt[*json.Value] = json.value_find(fv, "lines", 5);
+    val tmpl_f: opt[*json.Value] = json.value_find(fv, "tmpl", 4);
+    val tname_f: opt[*json.Value] = json.value_find(fv, "template", 8);
+    val json_f: opt[*json.Value] = json.value_find(fv, "json", 4);
+    val edits_f: opt[*json.Value] = json.value_find(fv, "edits", 5);
+    val move_f: opt[*json.Value] = json.value_find(fv, "move", 4);
+    val del_f: opt[*json.Value] = json.value_find(fv, "delete", 6);
     var edits_val: *json.Value = nil;
     if (sel edits_f.some) { edits_val = edits_f.some; }
     or (flat_edit) { edits_val = fv; }
@@ -1300,8 +1308,8 @@ fun compile_one(sp: *Spec, fv: *json.Value, fi: usize, item: *json.Value, k: i64
 
     # Enforce method/symbol/line scope contracts if present on spec or file entry (intersecting both)
     var file_c: *json.Value = nil;
-    val fc_f: opt[*json.Value] = json.value_find(fv, "contract");
-    val sc_f: opt[*json.Value] = json.value_find(fv, "scope");
+    val fc_f: opt[*json.Value] = json.value_find(fv, "contract", 8);
+    val sc_f: opt[*json.Value] = json.value_find(fv, "scope", 5);
     if (sel fc_f.some && sel sc_f.some) {
         ret fail(e, "contract_bad", "cannot specify both contract and scope on the same entry", at(a, fi, "scope"));
     }
@@ -1382,7 +1390,7 @@ fun compile_one(sp: *Spec, fv: *json.Value, fi: usize, item: *json.Value, k: i64
     ent.lang = lang;
     ent.check_policy = f_policy;
     ent.exec = fbool(fv, "executable") == 1 || (dn >= 2 && data[0] == '#' && data[1] == '!');
-    val perm_f: opt[*json.Value] = json.value_find(fv, "perm");
+    val perm_f: opt[*json.Value] = json.value_find(fv, "perm", 4);
     if (sel perm_f.some) {
         if (!json.value_is_number(perm_f.some) || json.value_is_float(perm_f.some)) {
             ret fail(e, "spec_type", "perm must be an integer between 0 and 511", at(a, fi, "perm"));
@@ -1454,14 +1462,14 @@ fun compile_glob(sp: *Spec, fv: *json.Value, fi: usize, glob_pat: str, e: *Err) 
     val bad_keys: [6]str = [6]str{"rebase", "base_text", "move", "delete", "path", "each"};
     var bki: usize = 0;
     for (bki < 6) {
-        val bf: opt[*json.Value] = json.value_find(fv, bad_keys[bki]);
+        val bf: opt[*json.Value] = json.value_find(fv, bad_keys[bki], str_len(bad_keys[bki]));
         if (sel bf.some) {
             ret fail(e, "spec_glob_unsupported", "glob entries do not support a single expect string, rebase, base_text, move, delete, path, or each", at(a, fi, bad_keys[bki]));
         }
         bki = bki + 1;
     }
     var exp_map: *json.Value = nil;
-    val exp_f: opt[*json.Value] = json.value_find(fv, "expect");
+    val exp_f: opt[*json.Value] = json.value_find(fv, "expect", 6);
     if (sel exp_f.some) {
         if (!json.value_is_object(exp_f.some)) {
             ret fail(e, "spec_glob_unsupported", "glob entries do not support a single expect string; pass an object mapping relative paths to sha256 hashes or expand into files entries", at(a, fi, "expect"));
@@ -1486,7 +1494,7 @@ fun compile_glob(sp: *Spec, fv: *json.Value, fi: usize, glob_pat: str, e: *Err) 
         }
     }
     var edits_v: *json.Value = nil;
-    val edits_f: opt[*json.Value] = json.value_find(fv, "edits");
+    val edits_f: opt[*json.Value] = json.value_find(fv, "edits", 5);
     if (sel edits_f.some) { edits_v = edits_f.some; }
     or (has_flat_edit(fv)) { edits_v = fv; }
     if (edits_v == nil) {
@@ -1496,8 +1504,8 @@ fun compile_glob(sp: *Spec, fv: *json.Value, fi: usize, glob_pat: str, e: *Err) 
         ret fail(e, "spec_content", "a glob entry takes only edits as its source", at(a, fi, "glob"));
     }
     var file_c: *json.Value = nil;
-    val fc_f: opt[*json.Value] = json.value_find(fv, "contract");
-    val sc_f: opt[*json.Value] = json.value_find(fv, "scope");
+    val fc_f: opt[*json.Value] = json.value_find(fv, "contract", 8);
+    val sc_f: opt[*json.Value] = json.value_find(fv, "scope", 5);
     if (sel fc_f.some && sel sc_f.some) {
         ret fail(e, "contract_bad", "cannot specify both contract and scope on the same entry", at(a, fi, "scope"));
     }
@@ -1680,7 +1688,7 @@ fun compile_file(sp: *Spec, fv: *json.Value, fi: usize, e: *Err) bool {
     val gs: i64 = fstr(a, fv, "glob", ?gp, ?gn);
     if (gs == -1 || (gs == 1 && gn == 0)) { ret fail(e, "spec_type", "glob must be a non-empty string pattern", at(a, fi, "glob")); }
     if (gs == 1) { ret compile_glob(sp, fv, fi, gp, e); }
-    val each: opt[*json.Value] = json.value_find(fv, "each");
+    val each: opt[*json.Value] = json.value_find(fv, "each", 4);
     if (sel each.some) {
         var list: *json.Value = each.some;
         if (json.value_is_string(list)) {
@@ -1688,13 +1696,13 @@ fun compile_file(sp: *Spec, fv: *json.Value, fi: usize, e: *Err) bool {
             var nn: usize = 0;
             if (!decode_value(a, list, ?name, ?nn)) { ret fail(e, "spec_type", "each must be a list or the name of a list", at(a, fi, "each")); }
             var found: *json.Value = nil;
-            val with: opt[*json.Value] = json.value_find(fv, "with");
+            val with: opt[*json.Value] = json.value_find(fv, "with", 4);
             if (sel with.some) {
-                val g: opt[*json.Value] = json.value_find(with.some, name);
+                val g: opt[*json.Value] = json.value_find(with.some, name, str_len(name));
                 if (sel g.some) { found = g.some; }
             }
             if (found == nil) {
-                val g: opt[*json.Value] = json.value_find(sp.vars, name);
+                val g: opt[*json.Value] = json.value_find(sp.vars, name, str_len(name));
                 if (sel g.some) { found = g.some; }
             }
             if (found == nil) {
@@ -1758,8 +1766,8 @@ fun add_template(sp: *Spec, name: *u8, nn: usize, v: *json.Value, e: *Err) bool 
         if (!decode_value(a, v, ?t.body, ?t.len)) { ret fail(e, "spec_type", "a template must be a string or an object with text", "templates"); }
     }
     or (json.value_is_object(v)) {
-        val tf: opt[*json.Value] = json.value_find(v, "text");
-        val lf: opt[*json.Value] = json.value_find(v, "lines");
+        val tf: opt[*json.Value] = json.value_find(v, "text", 4);
+        val lf: opt[*json.Value] = json.value_find(v, "lines", 5);
         if (sel tf.some) {
             if (!json.value_is_string(tf.some) || !decode_value(a, tf.some, ?t.body, ?t.len)) {
                 ret fail(e, "spec_type", "a template's text must be a string", cat3(a, "templates.", t.name, ".text"));
@@ -1849,7 +1857,7 @@ fun prune_old(sp: *Spec, e: *Err) bool {
     val parsed: res[json.Value, json.JsonError] = json.parse(text.ok, str_len(text.ok), a);
     if (sel parsed.err) { ret true; }
     var doc: json.Value = parsed.ok;
-    val files: opt[*json.Value] = json.value_find(?doc, "files");
+    val files: opt[*json.Value] = json.value_find(?doc, "files", 5);
     if (!sel files.some) { ret true; }
     if (!json.value_is_array(files.some)) { ret true; }
     var i: usize = 0;
@@ -2029,8 +2037,8 @@ pub fun compile(sp: *Spec, a: *A.Allocator, root: str, args: *json.Value, raw: *
     sp.rebase = fbool(args, "rebase") == 1;
     sp.best_effort = fbool(args, "best_effort") == 1;
     sp.contract = nil;
-    val top_cf: opt[*json.Value] = json.value_find(args, "contract");
-    val top_sf: opt[*json.Value] = json.value_find(args, "scope");
+    val top_cf: opt[*json.Value] = json.value_find(args, "contract", 8);
+    val top_sf: opt[*json.Value] = json.value_find(args, "scope", 5);
     if (sel top_cf.some && sel top_sf.some) {
         ret fail(e, "contract_bad", "cannot specify both contract and scope on the same spec", "scope");
     }
@@ -2045,7 +2053,7 @@ pub fun compile(sp: *Spec, a: *A.Allocator, root: str, args: *json.Value, raw: *
         sp.contract = top_c.some;
     }
 
-    val chk: opt[*json.Value] = json.value_find(args, "check");
+    val chk: opt[*json.Value] = json.value_find(args, "check", 5);
     if (sel chk.some) {
         if (json.value_is_bool(chk.some)) {
             if (!json.value_bool(chk.some)) { sp.check = CHECK_OFF; }
@@ -2064,15 +2072,15 @@ pub fun compile(sp: *Spec, a: *A.Allocator, root: str, args: *json.Value, raw: *
     var tp: *u8 = nil;
     var tpn: usize = 0;
     if (fstr(a, args, "tag", ?tp, ?tpn) == 1) { sp.tag = tp; }
-    val run: opt[*json.Value] = json.value_find(args, "run");
+    val run: opt[*json.Value] = json.value_find(args, "run", 3);
     if (sel run.some) { sp.run = run.some; }
 
-    val vars: opt[*json.Value] = json.value_find(args, "vars");
+    val vars: opt[*json.Value] = json.value_find(args, "vars", 4);
     if (sel vars.some) {
         if (!json.value_is_object(vars.some)) { ret fail(e, "spec_type", "vars must be an object", "vars"); }
         sp.vars = vars.some;
     }
-    val tpls: opt[*json.Value] = json.value_find(args, "templates");
+    val tpls: opt[*json.Value] = json.value_find(args, "templates", 9);
     if (sel tpls.some) {
         if (!json.value_is_object(tpls.some)) { ret fail(e, "spec_type", "templates must be an object of name to template text", "templates"); }
         var i: usize = 0;
@@ -2096,7 +2104,7 @@ pub fun compile(sp: *Spec, a: *A.Allocator, root: str, args: *json.Value, raw: *
         if (!compile_expand(sp, ep, en, e)) { ret false; }
     }
 
-    val files: opt[*json.Value] = json.value_find(args, "files");
+    val files: opt[*json.Value] = json.value_find(args, "files", 5);
     if (sel files.some) {
         if (!json.value_is_array(files.some)) { ret fail(e, "spec_type", "files must be a list of file entries", "files"); }
         var i: usize = 0;
@@ -2109,8 +2117,8 @@ pub fun compile(sp: *Spec, a: *A.Allocator, root: str, args: *json.Value, raw: *
         }
     }
     or {
-        val single: opt[*json.Value] = json.value_find(args, "path");
-        val single_glob: opt[*json.Value] = json.value_find(args, "glob");
+        val single: opt[*json.Value] = json.value_find(args, "path", 4);
+        val single_glob: opt[*json.Value] = json.value_find(args, "glob", 4);
         if (sel single.some || sel single_glob.some) {
             if (!compile_file(sp, args, 0, e)) { ret false; }
         }

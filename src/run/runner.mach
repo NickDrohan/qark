@@ -99,7 +99,7 @@ pub fun start(a: *A.Allocator, argv: **u8, cwd: str, input: *u8, n: usize, timeo
     var dir: str = cwd;
     if (dir == nil) { dir = ""; }
     val child: res[exec.Child, exec.Error] = exec.spawn_redirected_in_grouped(
-        argv[0], argv, nil, dir,
+        argv[0], argv, exec.Environment.inherit{}, dir,
         in_handle,
         out.out_tf.file.handle.value,
         out.err_tf.file.handle.value
@@ -129,7 +129,7 @@ pub fun finish(a: *A.Allocator, j: *Job) res[RunResult, exec.Error] {
         ret res[RunResult, exec.Error].err{exec.Error.unsupported{}};
     }
     val waited: res[exec.Supervised, exec.Error] = exec.wait_within(j.child, ?scope);
-    cancel.destroy(?scope);
+    cancel.dnit(?scope);
     filesystem.temp_close(?j.out_tf);
     filesystem.temp_close(?j.err_tf);
     if (j.has_in) { filesystem.temp_close(?j.in_tf); }

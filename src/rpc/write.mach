@@ -9,7 +9,7 @@ use std.chrono.duration;
 use std.chrono.time;
 use std.collections.vector;
 use std.crypto.rand;
-use std.data.json;
+use json: json.lib.json;
 use std.filesystem;
 use io_error: std.io.error;
 use std.process.env;
@@ -95,18 +95,21 @@ fun started() time.Instant {
     ret zero;
 }
 
+#[cold]
 fun error_obj(w: *jw.Jw, code: str, msg: str) {
     jw.obj(w);
     jw.f_str(w, "code", code);
     jw.f_str(w, "message", msg);
 }
 
+#[cold]
 pub fun simple_error(w: *jw.Jw, code: str, msg: str) bool {
     error_obj(w, code, msg);
     jw.obj_end(w);
     ret false;
 }
 
+#[cold]
 fun spec_error(w: *jw.Jw, e: *spec.Err) bool {
     var code: str = e.code;
     if (code == nil) { code = "spec"; }
@@ -597,7 +600,7 @@ fun sync_path(p: str) bool {
 
 fun find_val(obj: *json.Value, key: str) *json.Value {
     if (obj == nil) { ret nil; }
-    val f: opt[*json.Value] = json.value_find(obj, key);
+    val f: opt[*json.Value] = json.value_find(obj, key, str_len(key));
     if (sel f.some) { ret f.some; }
     ret nil;
 }
@@ -882,7 +885,7 @@ fun ensure_journal_line(a: *A.Allocator, root: str, set: *commit.Set, txn: *u8, 
                 has_torn_tail = true;
                 brk;
             }
-valid_end = nl + 1; pos = nl + 1; cnt;
+            ret false;
         }
         var si: usize = 0;
         for (si < seen_txns.len) {
@@ -1250,6 +1253,7 @@ fun has_pending_wal(a: *A.Allocator, root: str) bool {
     ret true;
 }
 
+#[cold]
 fun recovery_error(w: *jw.Jw, msg: str) bool {
     error_obj(w, "recovery_required", msg);
     jw.f_bool(w, "recovery_required", true);
@@ -1277,21 +1281,21 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
     if (!json.value_is_object(?wdoc)) { ret -1; }
     var wtxn: *u8 = nil;
     var wtxn_n: usize = 0;
-    val tf: opt[*json.Value] = json.value_find(?wdoc, "txn");
+    val tf: opt[*json.Value] = json.value_find(?wdoc, "txn", 3);
     if (sel tf.some) {
         if (json.value_is_string(tf.some)) { spec.decode_pub(a, tf.some, ?wtxn, ?wtxn_n); }
     }
     if (wtxn == nil || wtxn_n == 0 || pathx.check(wtxn) != pathx.P_OK) { ret -1; }
     var wstate: *u8 = nil;
     var wstate_n: usize = 0;
-    val st_f: opt[*json.Value] = json.value_find(?wdoc, "state");
+    val st_f: opt[*json.Value] = json.value_find(?wdoc, "state", 5);
     if (sel st_f.some) {
         if (json.value_is_string(st_f.some)) { spec.decode_pub(a, st_f.some, ?wstate, ?wstate_n); }
     }
     if (wstate == nil) { ret -1; }
     var wop: *u8 = "apply";
     var wop_n: usize = 5;
-    val op_f: opt[*json.Value] = json.value_find(?wdoc, "op");
+    val op_f: opt[*json.Value] = json.value_find(?wdoc, "op", 2);
     if (sel op_f.some) {
         if (json.value_is_string(op_f.some)) { spec.decode_pub(a, op_f.some, ?wop, ?wop_n); }
     }
@@ -1301,7 +1305,7 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
         var has_lat: bool = false;
         var l_p: *u8 = nil;
         var l_n: usize = 0;
-        val lat_f: opt[*json.Value] = json.value_find(?wdoc, "latest_txn");
+        val lat_f: opt[*json.Value] = json.value_find(?wdoc, "latest_txn", 10);
         if (sel lat_f.some) {
             if (!json.value_is_string(lat_f.some) || !spec.decode_pub(a, lat_f.some, ?l_p, ?l_n)) { ret -1; }
             has_lat = true;
@@ -1310,14 +1314,14 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
         var has_rb: bool = false;
         var r_p: *u8 = nil;
         var r_n: usize = 0;
-        val rb_f: opt[*json.Value] = json.value_find(?wdoc, "redo_buf");
+        val rb_f: opt[*json.Value] = json.value_find(?wdoc, "redo_buf", 8);
         if (sel rb_f.some) {
             if (!json.value_is_string(rb_f.some) || !spec.decode_pub(a, rb_f.some, ?r_p, ?r_n)) { ret -1; }
             has_rb = true;
         }
         var jl_p: *u8 = nil;
         var jl_n: usize = 0;
-        val jl_f: opt[*json.Value] = json.value_find(?wdoc, "journal_line");
+        val jl_f: opt[*json.Value] = json.value_find(?wdoc, "journal_line", 12);
         if (sel jl_f.some) {
             if (!json.value_is_string(jl_f.some) || !spec.decode_pub(a, jl_f.some, ?jl_p, ?jl_n)) { ret -1; }
         }
@@ -1325,8 +1329,8 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
         var id_rel_n: usize = 0;
         var id_buf: *u8 = nil;
         var id_buf_n: usize = 0;
-        val ir_f: opt[*json.Value] = json.value_find(?wdoc, "idem_rel");
-        val ib_f: opt[*json.Value] = json.value_find(?wdoc, "idem_buf");
+        val ir_f: opt[*json.Value] = json.value_find(?wdoc, "idem_rel", 8);
+        val ib_f: opt[*json.Value] = json.value_find(?wdoc, "idem_buf", 8);
         if (sel ir_f.some) {
             if (!json.value_is_string(ir_f.some) || !spec.decode_pub(a, ir_f.some, ?id_rel, ?id_rel_n)) { ret -1; }
         }
@@ -1347,7 +1351,7 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
     var files_arr: *json.Value = nil;
     var has_snap_file: bool = false;
     var snap_path: str = nil;
-    val in_ff: opt[*json.Value] = json.value_find(?wdoc, "files");
+    val in_ff: opt[*json.Value] = json.value_find(?wdoc, "files", 5);
     var sdoc: json.Value;
     if (sel in_ff.some) {
         if (json.value_is_array(in_ff.some)) { files_arr = in_ff.some; }
@@ -1366,7 +1370,7 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
         val sp_parsed: res[json.Value, json.JsonError] = json.parse(snap_txt.ok, str_len(snap_txt.ok), a);
         if (sel sp_parsed.err) { ret -1; }
         sdoc = sp_parsed.ok;
-        val ff: opt[*json.Value] = json.value_find(?sdoc, "files");
+        val ff: opt[*json.Value] = json.value_find(?sdoc, "files", 5);
         if (sel ff.some) {
             if (json.value_is_array(ff.some)) { files_arr = ff.some; }
         }
@@ -1384,8 +1388,8 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
         var vpn: usize = 0;
         var vst: *u8 = nil;
         var vstn: usize = 0;
-        val vpf: opt[*json.Value] = json.value_find(vg_val, "path");
-        val vstf: opt[*json.Value] = json.value_find(vg_val, "status");
+        val vpf: opt[*json.Value] = json.value_find(vg_val, "path", 4);
+        val vstf: opt[*json.Value] = json.value_find(vg_val, "status", 6);
         if (sel vpf.some) { spec.decode_pub(a, vpf.some, ?vp, ?vpn); }
         if (sel vstf.some) { spec.decode_pub(a, vstf.some, ?vst, ?vstn); }
         if (vp == nil || vpn == 0 || vst == nil || pathx.check(vp) != pathx.P_OK || commit.check_ancestry(a, root, vp) != nil) {
@@ -1395,11 +1399,11 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
         if (sel vfull.err) { ret -1; }
         var vnsha: *u8 = nil;
         var vnshan: usize = 0;
-        val vnsf: opt[*json.Value] = json.value_find(vg_val, "sha256");
+        val vnsf: opt[*json.Value] = json.value_find(vg_val, "sha256", 6);
         if (sel vnsf.some) { spec.decode_pub(a, vnsf.some, ?vnsha, ?vnshan); }
         var vpsha: *u8 = nil;
         var vpshan: usize = 0;
-        val vpsf: opt[*json.Value] = json.value_find(vg_val, "prev_sha256");
+        val vpsf: opt[*json.Value] = json.value_find(vg_val, "prev_sha256", 11);
         if (sel vpsf.some) { spec.decode_pub(a, vpsf.some, ?vpsha, ?vpshan); }
         var has_vpub_pm: bool = false;
         var vpub_pm: i32 = 420;
@@ -1441,12 +1445,12 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
             var vold_b: *u8 = nil;
             var vold_n: usize = 0;
             var vhas_old: bool = false;
-            val votf: opt[*json.Value] = json.value_find(vg_val, "old_text");
+            val votf: opt[*json.Value] = json.value_find(vg_val, "old_text", 8);
             if (sel votf.some) {
                 if (spec.decode_pub(a, votf.some, ?vold_b, ?vold_n)) { vhas_old = true; }
             }
             if (!vhas_old) {
-                val vohf: opt[*json.Value] = json.value_find(vg_val, "old_hex");
+                val vohf: opt[*json.Value] = json.value_find(vg_val, "old_hex", 7);
                 var vhp: *u8 = nil;
                 var vhn: usize = 0;
                 if (sel vohf.some) {
@@ -1505,8 +1509,8 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
         var pn: usize = 0;
         var st: *u8 = nil;
         var stn: usize = 0;
-        val pf: opt[*json.Value] = json.value_find(g_val, "path");
-        val stf: opt[*json.Value] = json.value_find(g_val, "status");
+        val pf: opt[*json.Value] = json.value_find(g_val, "path", 4);
+        val stf: opt[*json.Value] = json.value_find(g_val, "status", 6);
         if (sel pf.some) { spec.decode_pub(a, pf.some, ?p, ?pn); }
         if (sel stf.some) { spec.decode_pub(a, stf.some, ?st, ?stn); }
         if (p == nil || pn == 0 || st == nil || pathx.check(p) != pathx.P_OK || commit.check_ancestry(a, root, p) != nil) {
@@ -1528,12 +1532,12 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
             var old_b: *u8 = nil;
             var old_n: usize = 0;
             var has_old: bool = false;
-            val otf: opt[*json.Value] = json.value_find(g_val, "old_text");
+            val otf: opt[*json.Value] = json.value_find(g_val, "old_text", 8);
             if (sel otf.some) {
                 if (spec.decode_pub(a, otf.some, ?old_b, ?old_n)) { has_old = true; }
             }
             if (!has_old) {
-                val ohf: opt[*json.Value] = json.value_find(g_val, "old_hex");
+                val ohf: opt[*json.Value] = json.value_find(g_val, "old_hex", 7);
                 var hp: *u8 = nil;
                 var hn: usize = 0;
                 if (sel ohf.some) {
@@ -1545,7 +1549,7 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
             if (!has_old) { ret -1; }
             var psha: *u8 = nil;
             var pshan: usize = 0;
-            val psf: opt[*json.Value] = json.value_find(g_val, "prev_sha256");
+            val psf: opt[*json.Value] = json.value_find(g_val, "prev_sha256", 11);
             if (sel psf.some) { spec.decode_pub(a, psf.some, ?psha, ?pshan); }
             var expected_sha: [65]u8;
             commit.hash_hex(old_b, old_n, ?expected_sha[0]);
@@ -1554,7 +1558,7 @@ fun recover_wal(a: *A.Allocator, root: str) i64 {
             }
             var perm: u32 = 420;
             var has_pm: bool = false;
-            val pmf: opt[*json.Value] = json.value_find(g_val, "old_perm");
+            val pmf: opt[*json.Value] = json.value_find(g_val, "old_perm", 8);
             if (sel pmf.some) {
                 if (json.value_is_number(pmf.some) && json.value_number(pmf.some) >= 0) {
                     perm = json.value_number(pmf.some)::u32;
@@ -1629,14 +1633,14 @@ fun undo_list(s: *session.Session, w: *jw.Jw) bool {
                 if (sel parsed.ok) {
                     var doc: json.Value = parsed.ok;
                     var fcnt: i64 = 0;
-                    val ff: opt[*json.Value] = json.value_find(?doc, "files");
+                    val ff: opt[*json.Value] = json.value_find(?doc, "files", 5);
                     if (sel ff.some) {
                         if (json.value_is_array(ff.some)) { fcnt = json.value_count(ff.some)::i64; }
                     }
                     jw.obj(w);
                     jw.f_str(w, "txn", cur);
                     jw.f_i64(w, "files", fcnt);
-                    val tgf: opt[*json.Value] = json.value_find(?doc, "tag");
+                    val tgf: opt[*json.Value] = json.value_find(?doc, "tag", 3);
                     if (sel tgf.some) {
                         if (json.value_is_string(tgf.some)) {
                             var tgp: *u8 = nil;
@@ -1646,7 +1650,7 @@ fun undo_list(s: *session.Session, w: *jw.Jw) bool {
                             }
                         }
                     }
-                    val pf: opt[*json.Value] = json.value_find(?doc, "prev_txn");
+                    val pf: opt[*json.Value] = json.value_find(?doc, "prev_txn", 8);
                     if (sel pf.some) {
                         if (json.value_is_string(pf.some)) {
                             spec.decode_pub(a, pf.some, ?next_cur, ?next_n);
@@ -1701,7 +1705,7 @@ pub fun redo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var steps: i64 = 1;
     var has_steps_arg: bool = false;
-    val rstf: opt[*json.Value] = json.value_find(args, "steps");
+    val rstf: opt[*json.Value] = json.value_find(args, "steps", 5);
     if (sel rstf.some) {
         if (!json.value_is_number(rstf.some) || json.value_is_float(rstf.some)) {
             ret simple_error(w, "spec_type", "steps must be an integer between 1 and 32");
@@ -1739,7 +1743,7 @@ pub fun redo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
 
     var txn_arg: *u8 = nil;
     var txn_arg_n: usize = 0;
-    val tf: opt[*json.Value] = json.value_find(args, "txn");
+    val tf: opt[*json.Value] = json.value_find(args, "txn", 3);
     if (sel tf.some) {
         if (json.value_is_string(tf.some)) { spec.decode_pub(a, tf.some, ?txn_arg, ?txn_arg_n); }
     }
@@ -1828,7 +1832,7 @@ pub fun redo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         val parsed: res[json.Value, json.JsonError] = json.parse(snap_txt.ok, str_len(snap_txt.ok), a);
         if (sel parsed.err) { commit.unlock(?held); ret simple_error(w, "undo_corrupt", "the snapshot could not be parsed"); }
         var doc: json.Value = parsed.ok;
-        val files_f: opt[*json.Value] = json.value_find(?doc, "files");
+        val files_f: opt[*json.Value] = json.value_find(?doc, "files", 5);
         if (!sel files_f.some) { commit.unlock(?held); ret simple_error(w, "undo_corrupt", "the snapshot has no files list"); }
         var files_arr: *json.Value = nil;
         if (sel files_f.some) { files_arr = files_f.some; }
@@ -1851,11 +1855,11 @@ pub fun redo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                 var new_t: *u8 = nil;
                 var new_n: usize = 0;
                 var has_new: bool = false;
-                val pf: opt[*json.Value] = json.value_find(g.some, "path");
-                val stf: opt[*json.Value] = json.value_find(g.some, "status");
-                val psf: opt[*json.Value] = json.value_find(g.some, "prev_sha256");
-                val shf: opt[*json.Value] = json.value_find(g.some, "sha256");
-                val ntf: opt[*json.Value] = json.value_find(g.some, "new_text");
+                val pf: opt[*json.Value] = json.value_find(g.some, "path", 4);
+                val stf: opt[*json.Value] = json.value_find(g.some, "status", 6);
+                val psf: opt[*json.Value] = json.value_find(g.some, "prev_sha256", 11);
+                val shf: opt[*json.Value] = json.value_find(g.some, "sha256", 6);
+                val ntf: opt[*json.Value] = json.value_find(g.some, "new_text", 8);
                 if (sel pf.some) { spec.decode_pub(a, pf.some, ?p, ?pn); }
                 if (sel stf.some) { spec.decode_pub(a, stf.some, ?st, ?stn); }
                 if (sel psf.some) { spec.decode_pub(a, psf.some, ?psha, ?pshan); }
@@ -1864,7 +1868,7 @@ pub fun redo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                     if (spec.decode_pub(a, ntf.some, ?new_t, ?new_n)) { has_new = true; }
                 }
                 if (!has_new) {
-                    val nhf: opt[*json.Value] = json.value_find(g.some, "new_hex");
+                    val nhf: opt[*json.Value] = json.value_find(g.some, "new_hex", 7);
                     var hp: *u8 = nil;
                     var hn: usize = 0;
                     if (sel nhf.some) {
@@ -1876,7 +1880,7 @@ pub fun redo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                 val is_exec: bool = spec.fbool_pub(g.some, "exec");
                 var tperm: u32 = 0;
                 var has_tperm: bool = false;
-                val tpf: opt[*json.Value] = json.value_find(g.some, "target_perm");
+                val tpf: opt[*json.Value] = json.value_find(g.some, "target_perm", 11);
                 if (sel tpf.some) {
                     if (json.value_is_number(tpf.some) && json.value_number(tpf.some) >= 0) {
                         tperm = json.value_number(tpf.some)::u32;
@@ -1885,7 +1889,7 @@ pub fun redo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                 }
                 var operm: u32 = 0;
                 var has_operm: bool = false;
-                val opmf: opt[*json.Value] = json.value_find(g.some, "old_perm");
+                val opmf: opt[*json.Value] = json.value_find(g.some, "old_perm", 8);
                 if (sel opmf.some) {
                     if (json.value_is_number(opmf.some) && json.value_number(opmf.some) >= 0) {
                         operm = json.value_number(opmf.some)::u32;
@@ -2096,12 +2100,12 @@ pub fun undo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var txn: *u8 = nil;
     var txn_n: usize = 0;
-    val tf: opt[*json.Value] = json.value_find(args, "txn");
+    val tf: opt[*json.Value] = json.value_find(args, "txn", 3);
     if (sel tf.some) {
         if (json.value_is_string(tf.some)) { spec.decode_pub(a, tf.some, ?txn, ?txn_n); }
     }
     if (txn == nil) {
-        val uf: opt[*json.Value] = json.value_find(args, "undo");
+        val uf: opt[*json.Value] = json.value_find(args, "undo", 4);
         if (sel uf.some) {
             if (json.value_is_string(uf.some)) { spec.decode_pub(a, uf.some, ?txn, ?txn_n); }
         }
@@ -2113,7 +2117,7 @@ pub fun undo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         ret redo(s, args, w);
     }
     var steps: i64 = 1;
-    val stf: opt[*json.Value] = json.value_find(args, "steps");
+    val stf: opt[*json.Value] = json.value_find(args, "steps", 5);
     if (sel stf.some) {
         if (!json.value_is_number(stf.some) || json.value_is_float(stf.some)) {
             ret simple_error(w, "spec_type", "steps must be an integer between 1 and 32");
@@ -2225,13 +2229,13 @@ pub fun undo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         var doc: json.Value = parsed.ok;
         prev_txn = nil;
         prev_n = 0;
-        val prev_f: opt[*json.Value] = json.value_find(?doc, "prev_txn");
+        val prev_f: opt[*json.Value] = json.value_find(?doc, "prev_txn", 8);
         if (sel prev_f.some) {
             if (json.value_is_string(prev_f.some)) {
                 spec.decode_pub(a, prev_f.some, ?prev_txn, ?prev_n);
             }
         }
-        val files_f: opt[*json.Value] = json.value_find(?doc, "files");
+        val files_f: opt[*json.Value] = json.value_find(?doc, "files", 5);
         if (!sel files_f.some) {
             commit.unlock(?held);
             ret simple_error(w, "undo_corrupt", "the undo snapshot has no files list");
@@ -2257,11 +2261,11 @@ pub fun undo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                 var old_t: *u8 = nil;
                 var old_n: usize = 0;
                 var has_old: bool = false;
-                val pf: opt[*json.Value] = json.value_find(g.some, "path");
-                val stf2: opt[*json.Value] = json.value_find(g.some, "status");
-                val shf: opt[*json.Value] = json.value_find(g.some, "sha256");
-                val psf: opt[*json.Value] = json.value_find(g.some, "prev_sha256");
-                val otf: opt[*json.Value] = json.value_find(g.some, "old_text");
+                val pf: opt[*json.Value] = json.value_find(g.some, "path", 4);
+                val stf2: opt[*json.Value] = json.value_find(g.some, "status", 6);
+                val shf: opt[*json.Value] = json.value_find(g.some, "sha256", 6);
+                val psf: opt[*json.Value] = json.value_find(g.some, "prev_sha256", 11);
+                val otf: opt[*json.Value] = json.value_find(g.some, "old_text", 8);
                 if (sel pf.some) { spec.decode_pub(a, pf.some, ?p, ?pn); }
                 if (sel stf2.some) { spec.decode_pub(a, stf2.some, ?st, ?stn); }
                 if (sel shf.some) { spec.decode_pub(a, shf.some, ?sha, ?shan); }
@@ -2270,7 +2274,7 @@ pub fun undo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                     if (spec.decode_pub(a, otf.some, ?old_t, ?old_n)) { has_old = true; }
                 }
                 if (!has_old) {
-                    val ohf: opt[*json.Value] = json.value_find(g.some, "old_hex");
+                    val ohf: opt[*json.Value] = json.value_find(g.some, "old_hex", 7);
                     var hp: *u8 = nil;
                     var hn: usize = 0;
                     if (sel ohf.some) {
@@ -2281,7 +2285,7 @@ pub fun undo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                 }
                 var operm: u32 = 0;
                 var has_operm: bool = false;
-                val opmf: opt[*json.Value] = json.value_find(g.some, "old_perm");
+                val opmf: opt[*json.Value] = json.value_find(g.some, "old_perm", 8);
                 if (sel opmf.some) {
                     if (json.value_is_number(opmf.some) && json.value_number(opmf.some) >= 0) {
                         operm = json.value_number(opmf.some)::u32;
@@ -2290,7 +2294,7 @@ pub fun undo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                 }
                 var pub_perm: u32 = 0;
                 var has_pub_perm: bool = false;
-                val ppf: opt[*json.Value] = json.value_find(g.some, "published_perm");
+                val ppf: opt[*json.Value] = json.value_find(g.some, "published_perm", 14);
                 if (sel ppf.some) {
                     if (json.value_is_number(ppf.some) && json.value_number(ppf.some) >= 0) {
                         pub_perm = json.value_number(ppf.some)::u32;
@@ -2298,7 +2302,7 @@ pub fun undo(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
                     }
                 }
                 if (!has_pub_perm) {
-                    val tpf2: opt[*json.Value] = json.value_find(g.some, "target_perm");
+                    val tpf2: opt[*json.Value] = json.value_find(g.some, "target_perm", 11);
                     if (sel tpf2.some) {
                         if (json.value_is_number(tpf2.some) && json.value_number(tpf2.some) >= 0) {
                             pub_perm = json.value_number(tpf2.some)::u32;
@@ -2614,7 +2618,7 @@ fun check_idempotency(a: *A.Allocator, root: str, idem_rel: str, req_sha: *u8, w
     }
     var isha: *u8 = nil;
     var ishan: usize = 0;
-    val isf: opt[*json.Value] = json.value_find(?idoc, "spec_sha256");
+    val isf: opt[*json.Value] = json.value_find(?idoc, "spec_sha256", 11);
     if (sel isf.some) { spec.decode_pub(a, isf.some, ?isha, ?ishan); }
     if (isha == nil || ishan != 64) {
         simple_error(w, "idempotency_corrupt", "existing idempotency record is missing spec_sha256");
@@ -2624,7 +2628,7 @@ fun check_idempotency(a: *A.Allocator, root: str, idem_rel: str, req_sha: *u8, w
         simple_error(w, "idempotency_mismatch", "idempotency_key was already used with a different spec payload");
         ret -1;
     }
-    val irec: opt[*json.Value] = json.value_find(?idoc, "receipt");
+    val irec: opt[*json.Value] = json.value_find(?idoc, "receipt", 7);
     if (!sel irec.some) {
         simple_error(w, "idempotency_corrupt", "existing idempotency record is missing receipt");
         ret -1;
@@ -2636,13 +2640,13 @@ fun check_idempotency(a: *A.Allocator, root: str, idem_rel: str, req_sha: *u8, w
 # apply a spec: compile, observe, check, validate, then publish under the workspace lock
 pub fun apply(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     if (json.value_is_object(args)) {
-        val uf: opt[*json.Value] = json.value_find(args, "undo");
+        val uf: opt[*json.Value] = json.value_find(args, "undo", 4);
         if (sel uf.some) {
             if ((json.value_is_bool(uf.some) && json.value_bool(uf.some)) || json.value_is_string(uf.some)) {
                 ret undo(s, args, w);
             }
         }
-        val rf: opt[*json.Value] = json.value_find(args, "redo");
+        val rf: opt[*json.Value] = json.value_find(args, "redo", 4);
         if (sel rf.some) {
             if (json.value_is_bool(rf.some) && json.value_bool(rf.some)) {
                 ret redo(s, args, w);
@@ -2655,7 +2659,7 @@ pub fun apply(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val req_expect: bool = s.require_expect || spec.fbool_pub(args, "require_expect");
     var timeout_ms: i64 = check.TIMEOUT_MS;
     if (json.value_is_object(args)) {
-        val tmf: opt[*json.Value] = json.value_find(args, "timeout_ms");
+        val tmf: opt[*json.Value] = json.value_find(args, "timeout_ms", 10);
         if (sel tmf.some) {
             if (json.value_is_number(tmf.some) && json.value_number(tmf.some) > 0) {
                 timeout_ms = json.value_number(tmf.some);
@@ -2668,7 +2672,7 @@ pub fun apply(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     var ik_n: usize = 0;
     var idem_rel: str = nil;
     if (json.value_is_object(args)) {
-        val ikf: opt[*json.Value] = json.value_find(args, "idempotency_key");
+        val ikf: opt[*json.Value] = json.value_find(args, "idempotency_key", 15);
         if (sel ikf.some) {
             if (!json.value_is_string(ikf.some) || !spec.decode_pub(a, ikf.some, ?ik_p, ?ik_n) || ik_n == 0) {
                 ret simple_error(w, "spec_type", "idempotency_key must be a non-empty string token");
@@ -2688,10 +2692,10 @@ pub fun apply(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     var ev_w: jw.Jw = jw.init(a);
     var ev_cnt: i64 = 0;
     var val_spec: *json.Value = nil;
-    val vf: opt[*json.Value] = json.value_find(args, "validate");
+    val vf: opt[*json.Value] = json.value_find(args, "validate", 8);
     if (sel vf.some) { val_spec = vf.some; }
     or {
-        val pcf: opt[*json.Value] = json.value_find(args, "project_check");
+        val pcf: opt[*json.Value] = json.value_find(args, "project_check", 13);
         if (sel pcf.some) { val_spec = pcf.some; }
     }
     if (s.require_check && val_spec != nil && json.value_is_bool(val_spec) && !json.value_bool(val_spec)) {
@@ -2758,7 +2762,7 @@ pub fun apply(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     if (s.require_check) {
         var top_chk_weak: bool = sp.check == spec.CHECK_OFF || sp.check == spec.CHECK_PERMISSIVE;
         if (json.value_is_object(args)) {
-            val top_cf: opt[*json.Value] = json.value_find(args, "check");
+            val top_cf: opt[*json.Value] = json.value_find(args, "check", 5);
             if (sel top_cf.some) {
                 if (json.value_is_string(top_cf.some)) {
                     var tcp: *u8 = nil;
@@ -2797,7 +2801,7 @@ pub fun apply(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     }
 
     if (sp.dry) {
-        if (has_pending_wal(a, s.root) && recover_wal(a, s.root) < 0) {
+        if (has_pending_wal(a, s.root)) {
             commit.unlock(?held);
             ret recovery_error(w, "an interrupted transaction requires workspace recovery before previewing changes");
         }
@@ -3169,9 +3173,15 @@ fun read_one(s: *session.Session, rel_in: str, content: bool, rem_bytes: *usize,
     }
     if (m.ok.kind == filesystem.KIND_DIR) {
         jw.f_str(w, "kind", "dir");
-        val names: res[vector.Vector[str], filesystem.FsError] = filesystem.read_dir(a, full);
+        val names: res[vector.Vector[filesystem.Listed], filesystem.FsError] = filesystem.read_dir(a, full);
         if (sel names.ok) {
-            var list: vector.Vector[str] = names.ok;
+            var list: vector.Vector[str] = vector.init[str](a);
+            var li: usize = 0;
+            for (li < names.ok.len) {
+                val lent: filesystem.Listed = names.ok.data[li];
+                if (sel lent.name) { vector.push[str](?list, lent.name); }
+                li = li + 1;
+            }
             var i: usize = 1;
             for (i < list.len) {
                 var j: usize = i;
@@ -3357,28 +3367,28 @@ fun read_one(s: *session.Session, rel_in: str, content: bool, rem_bytes: *usize,
 pub fun read(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var content: bool = true;
-    val cf: opt[*json.Value] = json.value_find(args, "content");
+    val cf: opt[*json.Value] = json.value_find(args, "content", 7);
     if (sel cf.some) {
         if (json.value_is_bool(cf.some)) { content = json.value_bool(cf.some); }
     }
     var max: usize = READ_MAX;
-    val mf: opt[*json.Value] = json.value_find(args, "max_bytes");
+    val mf: opt[*json.Value] = json.value_find(args, "max_bytes", 9);
     if (sel mf.some) {
         if (json.value_is_number(mf.some) && json.value_number(mf.some) > 0) { max = json.value_number(mf.some)::usize; }
     }
     var outline: bool = false;
-    val of2: opt[*json.Value] = json.value_find(args, "outline");
+    val of2: opt[*json.Value] = json.value_find(args, "outline", 7);
     if (sel of2.some) {
         if (json.value_is_bool(of2.some)) { outline = json.value_bool(of2.some); }
     }
     var fold: bool = false;
-    val ff: opt[*json.Value] = json.value_find(args, "fold");
+    val ff: opt[*json.Value] = json.value_find(args, "fold", 4);
     if (sel ff.some) {
         if (json.value_is_bool(ff.some)) { fold = json.value_bool(ff.some); }
     }
     var lo: i64 = 0;
     var hi: i64 = 0;
-    val lf: opt[*json.Value] = json.value_find(args, "lines");
+    val lf: opt[*json.Value] = json.value_find(args, "lines", 5);
     if (sel lf.some) {
         if (json.value_is_array(lf.some) && json.value_count(lf.some) == 2) {
             val g0: opt[*json.Value] = json.value_get(lf.some, 0);
@@ -3391,7 +3401,7 @@ pub fun read(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     var sym_p: *u8 = nil;
     var sym_n: usize = 0;
     var syms_list: vector.Vector[str] = vector.init[str](a);
-    val sf: opt[*json.Value] = json.value_find(args, "symbol");
+    val sf: opt[*json.Value] = json.value_find(args, "symbol", 6);
     if (sel sf.some) {
         if (!json.value_is_string(sf.some) || !spec.decode_pub(a, sf.some, ?sym_p, ?sym_n) || sym_n == 0) {
             ret simple_error(w, "read_bad", "symbol must be a non-empty string");
@@ -3400,7 +3410,7 @@ pub fun read(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     }
     var rem_bytes: usize = max;
     var any_trunc: bool = false;
-    val ssf: opt[*json.Value] = json.value_find(args, "symbols");
+    val ssf: opt[*json.Value] = json.value_find(args, "symbols", 7);
     if (sel ssf.some) {
         if (json.value_is_bool(ssf.some)) {
             if (json.value_bool(ssf.some)) { outline = true; }
@@ -3427,7 +3437,7 @@ pub fun read(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     jw.key(w, "files");
     jw.arr(w);
     var any: bool = false;
-    val one: opt[*json.Value] = json.value_find(args, "path");
+    val one: opt[*json.Value] = json.value_find(args, "path", 4);
     if (sel one.some) {
         if (json.value_is_string(one.some)) {
             var p: *u8 = nil;
@@ -3438,7 +3448,7 @@ pub fun read(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
             }
         }
     }
-    val many: opt[*json.Value] = json.value_find(args, "paths");
+    val many: opt[*json.Value] = json.value_find(args, "paths", 5);
     if (sel many.some) {
         if (json.value_is_array(many.some)) {
             if (json.value_count(many.some) > 256) { any_trunc = true; }
@@ -3528,11 +3538,16 @@ fun list_workspace(s: *session.Session, w: *jw.Jw, dir_rel: str, depth: i64) {
     val dm: res[filesystem.Metadata, io_error.Error] = filesystem.metadata_link(full.ok);
     if (sel dm.err) { ret; }
     if (dm.ok.kind != filesystem.KIND_DIR) { ret; }
-    val names: res[vector.Vector[str], filesystem.FsError] = filesystem.read_dir(a, full.ok);
+    val names: res[vector.Vector[filesystem.Listed], filesystem.FsError] = filesystem.read_dir(a, full.ok);
     if (sel names.err) { ret; }
     var i: usize = 0;
     for (i < names.ok.len) {
-        val name: str = names.ok.data[i];
+        val lent: filesystem.Listed = names.ok.data[i];
+        if (!sel lent.name) {
+            i = i + 1;
+            cnt;
+        }
+        val name: str = lent.name;
         val child_rel: res[str, A.Error] = pathx.join(a, dir_rel, name);
         if (sel child_rel.ok) {
             val n: usize = str_len(name);
@@ -3576,7 +3591,7 @@ pub fun templates(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var show: *u8 = nil;
     var sn: usize = 0;
-    val sf: opt[*json.Value] = json.value_find(args, "name");
+    val sf: opt[*json.Value] = json.value_find(args, "name", 4);
     if (sel sf.some) {
         if (json.value_is_string(sf.some)) { spec.decode_pub(a, sf.some, ?show, ?sn); }
     }
@@ -3614,7 +3629,7 @@ pub fun define(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var name: *u8 = nil;
     var nn: usize = 0;
-    val nf: opt[*json.Value] = json.value_find(args, "name");
+    val nf: opt[*json.Value] = json.value_find(args, "name", 4);
     if (!sel nf.some) { ret simple_error(w, "spec_field", "template.define needs a name such as etl/loader"); }
     if (!json.value_is_string(nf.some) || !spec.decode_pub(a, nf.some, ?name, ?nn)) { ret simple_error(w, "spec_field", "name must be a string"); }
     val canon: res[str, A.Error] = pathx.canonical(a, name);
@@ -3623,8 +3638,8 @@ pub fun define(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     if (r != pathx.P_OK) { ret simple_error(w, pathx.code(r), "a template name is a relative path such as etl/loader"); }
     var body: *u8 = nil;
     var bn: usize = 0;
-    val tf: opt[*json.Value] = json.value_find(args, "text");
-    val lf: opt[*json.Value] = json.value_find(args, "lines");
+    val tf: opt[*json.Value] = json.value_find(args, "text", 4);
+    val lf: opt[*json.Value] = json.value_find(args, "lines", 5);
     if (sel tf.some) {
         if (!json.value_is_string(tf.some) || !spec.decode_pub(a, tf.some, ?body, ?bn)) { ret simple_error(w, "spec_type", "text must be a string"); }
     }
@@ -3639,13 +3654,13 @@ pub fun define(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     var lang: str = spec.lang_of(canon.ok);
     var lp: *u8 = nil;
     var lpn: usize = 0;
-    val lgf: opt[*json.Value] = json.value_find(args, "lang");
+    val lgf: opt[*json.Value] = json.value_find(args, "lang", 4);
     if (sel lgf.some) {
         if (json.value_is_string(lgf.some) && spec.decode_pub(a, lgf.some, ?lp, ?lpn)) { lang = lp; }
     }
     var desc: *u8 = nil;
     var dn: usize = 0;
-    val df: opt[*json.Value] = json.value_find(args, "description");
+    val df: opt[*json.Value] = json.value_find(args, "description", 11);
     if (sel df.some) {
         if (json.value_is_string(df.some)) { spec.decode_pub(a, df.some, ?desc, ?dn); }
     }
@@ -3673,7 +3688,7 @@ pub fun define(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         val d_c: res[str, A.Error] = util.dup(s.a, desc);
         if (sel d_c.ok) { t.desc = d_c.ok; }
     }
-    val pathf: opt[*json.Value] = json.value_find(args, "path");
+    val pathf: opt[*json.Value] = json.value_find(args, "path", 4);
     if (sel pathf.some) {
         var pp: *u8 = nil;
         var pn: usize = 0;
@@ -3787,8 +3802,8 @@ pub fun render(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     var bn: usize = 0;
     var tname: str = "tmpl";
     var lang: str = "text";
-    val nf: opt[*json.Value] = json.value_find(args, "template");
-    val tf: opt[*json.Value] = json.value_find(args, "tmpl");
+    val nf: opt[*json.Value] = json.value_find(args, "template", 8);
+    val tf: opt[*json.Value] = json.value_find(args, "tmpl", 4);
     if (sel nf.some) {
         var name: *u8 = nil;
         var nn: usize = 0;
@@ -3808,7 +3823,7 @@ pub fun render(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     tmpl.ctx_init(?c);
     var empty: json.Value;
     empty.kind = json.OBJECT;
-    val vf: opt[*json.Value] = json.value_find(args, "vars");
+    val vf: opt[*json.Value] = json.value_find(args, "vars", 4);
     if (sel vf.some) {
         if (!json.value_is_object(vf.some)) { ret simple_error(w, "spec_type", "vars must be an object"); }
         tmpl.ctx_push(?c, vf.some);
@@ -3857,11 +3872,16 @@ fun extras(s: *session.Session, w: *jw.Jw, base: str, sub: str, names: *vector.V
     if (sel dir_rel.err) { ret; }
     val full: res[str, A.Error] = pathx.native(a, s.root, dir_rel.ok);
     if (sel full.err) { ret; }
-    val entries: res[vector.Vector[str], filesystem.FsError] = filesystem.read_dir(a, full.ok);
+    val entries: res[vector.Vector[filesystem.Listed], filesystem.FsError] = filesystem.read_dir(a, full.ok);
     if (sel entries.err) { ret; }
     var i: usize = 0;
     for (i < entries.ok.len) {
-        val name: str = entries.ok.data[i];
+        val lent: filesystem.Listed = entries.ok.data[i];
+        if (!sel lent.name) {
+            i = i + 1;
+            cnt;
+        }
+        val name: str = lent.name;
         val rel: res[str, A.Error] = pathx.join(a, sub, name);
         if (sel rel.ok) {
             val child: res[str, A.Error] = pathx.native(a, full.ok, name);
@@ -3901,14 +3921,14 @@ pub fun verify(s: *session.Session, dir_in: str, w: *jw.Jw, matched: *bool) bool
     val parsed: res[json.Value, json.JsonError] = json.parse(text.ok, str_len(text.ok), a);
     if (sel parsed.err) { ret simple_error(w, "bad_manifest", "manifest.json is not valid json"); }
     var doc: json.Value = parsed.ok;
-    val files: opt[*json.Value] = json.value_find(?doc, "files");
+    val files: opt[*json.Value] = json.value_find(?doc, "files", 5);
     if (!sel files.some) { ret simple_error(w, "bad_manifest", "manifest.json has no files list"); }
     if (!json.value_is_array(files.some)) { ret simple_error(w, "bad_manifest", "manifest.json files is not a list"); }
     var names: vector.Vector[str] = vector.init[str](a);
     var bad: i64 = 0;
     jw.obj(w);
     jw.f_str(w, "dir", canon.ok);
-    val jobf: opt[*json.Value] = json.value_find(?doc, "job");
+    val jobf: opt[*json.Value] = json.value_find(?doc, "job", 3);
     if (sel jobf.some) {
         if (json.value_is_string(jobf.some)) {
             var jn: usize = 0;
@@ -3927,8 +3947,8 @@ pub fun verify(s: *session.Session, dir_in: str, w: *jw.Jw, matched: *bool) bool
             var pn: usize = 0;
             var hp: *u8 = nil;
             var hn: usize = 0;
-            val pf: opt[*json.Value] = json.value_find(g.some, "path");
-            val hf: opt[*json.Value] = json.value_find(g.some, "sha256");
+            val pf: opt[*json.Value] = json.value_find(g.some, "path", 4);
+            val hf: opt[*json.Value] = json.value_find(g.some, "sha256", 6);
             var has_p: bool = false;
             var has_h: bool = false;
             if (sel pf.some) { has_p = json.value_is_string(pf.some) && spec.decode_pub(a, pf.some, ?p, ?pn); }
@@ -3988,18 +4008,18 @@ pub fun impact(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var sym_p: *u8 = nil;
     var sym_n: usize = 0;
-    val sf: opt[*json.Value] = json.value_find(args, "symbol");
+    val sf: opt[*json.Value] = json.value_find(args, "symbol", 6);
     if (sel sf.some) {
         if (json.value_is_string(sf.some)) { spec.decode_pub(a, sf.some, ?sym_p, ?sym_n); }
     }
     if (sym_p == nil || sym_n == 0) {
-        val imf: opt[*json.Value] = json.value_find(args, "impact");
+        val imf: opt[*json.Value] = json.value_find(args, "impact", 6);
         if (sel imf.some) {
             if (json.value_is_string(imf.some)) { spec.decode_pub(a, imf.some, ?sym_p, ?sym_n); }
         }
     }
     if (sym_p == nil || sym_n == 0) {
-        val pf: opt[*json.Value] = json.value_find(args, "pattern");
+        val pf: opt[*json.Value] = json.value_find(args, "pattern", 7);
         if (sel pf.some) {
             if (json.value_is_string(pf.some)) { spec.decode_pub(a, pf.some, ?sym_p, ?sym_n); }
         }
@@ -4008,7 +4028,7 @@ pub fun impact(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         ret simple_error(w, "spec_field", "impact needs symbol (or pattern) naming the identifier to trace");
     }
     var glob_p: str = nil;
-    val gf: opt[*json.Value] = json.value_find(args, "glob");
+    val gf: opt[*json.Value] = json.value_find(args, "glob", 4);
     if (sel gf.some) {
         var gp: *u8 = nil;
         var gn: usize = 0;
@@ -4018,7 +4038,7 @@ pub fun impact(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         glob_p = pathx.strip_root(s.root, gp);
     }
     var path_p: str = nil;
-    val df: opt[*json.Value] = json.value_find(args, "path");
+    val df: opt[*json.Value] = json.value_find(args, "path", 4);
     if (sel df.some) {
         var pp: *u8 = nil;
         var pn: usize = 0;
@@ -4044,20 +4064,20 @@ pub fun impact(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
 pub fun events(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var offset: usize = 0;
-    val of1: opt[*json.Value] = json.value_find(args, "since_offset");
+    val of1: opt[*json.Value] = json.value_find(args, "since_offset", 12);
     if (sel of1.some) {
         if (json.value_is_number(of1.some) && json.value_number(of1.some) > 0) {
             offset = json.value_number(of1.some)::usize;
         }
     }
-    val of2: opt[*json.Value] = json.value_find(args, "offset");
+    val of2: opt[*json.Value] = json.value_find(args, "offset", 6);
     if (sel of2.some) {
         if (json.value_is_number(of2.some) && json.value_number(of2.some) > 0) {
             offset = json.value_number(of2.some)::usize;
         }
     }
     var limit: i64 = 100;
-    val lf: opt[*json.Value] = json.value_find(args, "limit");
+    val lf: opt[*json.Value] = json.value_find(args, "limit", 5);
     if (sel lf.some) {
         if (json.value_is_number(lf.some) && json.value_number(lf.some) > 0) {
             limit = json.value_number(lf.some);
@@ -4105,18 +4125,18 @@ pub fun events(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
 pub fun project_validate(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     if (json.value_is_object(args)) {
         if (spec.fbool_pub(args, "capabilities")) { ret capabilities(s, w); }
-        val scf: opt[*json.Value] = json.value_find(args, "schema");
+        val scf: opt[*json.Value] = json.value_find(args, "schema", 6);
         if (sel scf.some) {
             if ((json.value_is_bool(scf.some) && json.value_bool(scf.some)) || json.value_is_string(scf.some)) {
                 ret schema(s, args, w);
             }
         }
-        val opf: opt[*json.Value] = json.value_find(args, "op");
+        val opf: opt[*json.Value] = json.value_find(args, "op", 2);
         if (sel opf.some) {
             if (json.value_is_string(opf.some)) { ret schema(s, args, w); }
         }
         if (spec.fbool_pub(args, "events")) { ret events(s, args, w); }
-        val df: opt[*json.Value] = json.value_find(args, "dir");
+        val df: opt[*json.Value] = json.value_find(args, "dir", 3);
         if (sel df.some) {
             if (json.value_is_string(df.some)) {
                 var dp: *u8 = nil;
@@ -4133,10 +4153,10 @@ pub fun project_validate(s: *session.Session, args: *json.Value, w: *jw.Jw) bool
     }
     val a: *A.Allocator = ?s.ra;
     var val_spec: *json.Value = nil;
-    val vf: opt[*json.Value] = json.value_find(args, "validate");
+    val vf: opt[*json.Value] = json.value_find(args, "validate", 8);
     if (sel vf.some) { val_spec = vf.some; }
     or {
-        val cf: opt[*json.Value] = json.value_find(args, "cmd");
+        val cf: opt[*json.Value] = json.value_find(args, "cmd", 3);
         if (sel cf.some) { val_spec = cf.some; }
     }
     var ran: bool = false;
@@ -4194,6 +4214,7 @@ pub fun capabilities(s: *session.Session, w: *jw.Jw) bool {
     jw.f_str(w, "bash", s.tools.bash);
     jw.f_str(w, "json", "builtin");
     jw.f_str(w, "toml", "builtin");
+    jw.f_str(w, "mach", "builtin");
     jw.obj_end(w);
     jw.obj_end(w);
     ret true;
@@ -4222,12 +4243,12 @@ pub fun schema(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     var filter_op: *u8 = nil;
     var filter_n: usize = 0;
     if (json.value_is_object(args)) {
-        val of1: opt[*json.Value] = json.value_find(args, "op");
+        val of1: opt[*json.Value] = json.value_find(args, "op", 2);
         if (sel of1.some) {
             if (json.value_is_string(of1.some)) { spec.decode_pub(a, of1.some, ?filter_op, ?filter_n); }
         }
         if (filter_op == nil || filter_n == 0) {
-            val sf1: opt[*json.Value] = json.value_find(args, "schema");
+            val sf1: opt[*json.Value] = json.value_find(args, "schema", 6);
             if (sel sf1.some) {
                 if (json.value_is_string(sf1.some)) { spec.decode_pub(a, sf1.some, ?filter_op, ?filter_n); }
             }
@@ -4340,7 +4361,7 @@ fun resolve_release_dir(a: *A.Allocator, root: str, dir_in: str) str {
 
 fun resolve_release_key(a: *A.Allocator, args: *json.Value) str {
     if (json.value_is_object(args)) {
-        val kf: opt[*json.Value] = json.value_find(args, "key");
+        val kf: opt[*json.Value] = json.value_find(args, "key", 3);
         if (sel kf.some) {
             var kp: *u8 = nil;
             var kn: usize = 0;
@@ -4384,7 +4405,7 @@ pub fun release_sign(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var dir_in: *u8 = nil;
     var dir_n: usize = 0;
-    val df: opt[*json.Value] = json.value_find(args, "dir");
+    val df: opt[*json.Value] = json.value_find(args, "dir", 3);
     if (sel df.some) {
         if (json.value_is_string(df.some)) { spec.decode_pub(a, df.some, ?dir_in, ?dir_n); }
     }
@@ -4400,7 +4421,7 @@ pub fun release_sign(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         ret simple_error(w, "release_key_required", "release.sign requires an explicit key argument or QARK_RELEASE_KEY environment variable");
     }
     var ver: str = spec.VERSION;
-    val vf: opt[*json.Value] = json.value_find(args, "version");
+    val vf: opt[*json.Value] = json.value_find(args, "version", 7);
     if (sel vf.some) {
         var vp: *u8 = nil;
         var vn: usize = 0;
@@ -4408,11 +4429,17 @@ pub fun release_sign(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
             ver = vp;
         }
     }
-    val names_r: res[vector.Vector[str], filesystem.FsError] = filesystem.read_dir(a, full_dir);
+    val names_r: res[vector.Vector[filesystem.Listed], filesystem.FsError] = filesystem.read_dir(a, full_dir);
     if (sel names_r.err) {
         ret simple_error(w, "release_dir", "could not read release directory");
     }
-    var list: vector.Vector[str] = names_r.ok;
+    var list: vector.Vector[str] = vector.init[str](a);
+    var li: usize = 0;
+    for (li < names_r.ok.len) {
+        val lent: filesystem.Listed = names_r.ok.data[li];
+        if (sel lent.name) { vector.push[str](?list, lent.name); }
+        li = li + 1;
+    }
     var i: usize = 1;
     for (i < list.len) {
         var j: usize = i;
@@ -4515,7 +4542,7 @@ pub fun release_verify(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     val a: *A.Allocator = ?s.ra;
     var dir_in: *u8 = nil;
     var dir_n: usize = 0;
-    val df: opt[*json.Value] = json.value_find(args, "dir");
+    val df: opt[*json.Value] = json.value_find(args, "dir", 3);
     if (sel df.some) {
         if (json.value_is_string(df.some)) { spec.decode_pub(a, df.some, ?dir_in, ?dir_n); }
     }
@@ -4551,9 +4578,9 @@ pub fun release_verify(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     var mshan: usize = 0;
     var sig: *u8 = nil;
     var sign: usize = 0;
-    val vf: opt[*json.Value] = json.value_find(?doc, "version");
-    val mf: opt[*json.Value] = json.value_find(?doc, "manifest_sha256");
-    val sf: opt[*json.Value] = json.value_find(?doc, "signature");
+    val vf: opt[*json.Value] = json.value_find(?doc, "version", 7);
+    val mf: opt[*json.Value] = json.value_find(?doc, "manifest_sha256", 15);
+    val sf: opt[*json.Value] = json.value_find(?doc, "signature", 9);
     if (sel vf.some) { spec.decode_pub(a, vf.some, ?ver, ?vern); }
     if (sel mf.some) { spec.decode_pub(a, mf.some, ?msha, ?mshan); }
     if (sel sf.some) { spec.decode_pub(a, sf.some, ?sig, ?sign); }
@@ -4569,7 +4596,7 @@ pub fun release_verify(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     if (!util.eq(?exp_sig[0], sig)) {
         ret simple_error(w, "release_bad_signature", "release signature verification failed");
     }
-    val ff: opt[*json.Value] = json.value_find(?doc, "files");
+    val ff: opt[*json.Value] = json.value_find(?doc, "files", 5);
     if (!sel ff.some) { ret simple_error(w, "release_corrupt", "RELEASE.json has no files list"); }
     if (!json.value_is_array(ff.some)) { ret simple_error(w, "release_corrupt", "RELEASE.json files is not a list"); }
     val f_total: usize = json.value_count(ff.some);
@@ -4586,8 +4613,8 @@ pub fun release_verify(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         var fpn: usize = 0;
         var fsha: *u8 = nil;
         var fshan: usize = 0;
-        val fpf: opt[*json.Value] = json.value_find(g.some, "path");
-        val fsf: opt[*json.Value] = json.value_find(g.some, "sha256");
+        val fpf: opt[*json.Value] = json.value_find(g.some, "path", 4);
+        val fsf: opt[*json.Value] = json.value_find(g.some, "sha256", 6);
         if (sel fpf.some) { spec.decode_pub(a, fpf.some, ?fp, ?fpn); }
         if (sel fsf.some) { spec.decode_pub(a, fsf.some, ?fsha, ?fshan); }
         if (fp == nil || fpn == 0 || fsha == nil || fshan != 64 || pathx.check(fp) != pathx.P_OK) {
@@ -4627,11 +4654,16 @@ pub fun release_verify(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     if (rebuilt_sums.len != sums_b.ok.len || !util.mem_eq(rebuilt_sums.buf, sums_b.ok.data, sums_b.ok.len)) {
         ret simple_error(w, "release_tampered", "RELEASE.json files list does not match signed SHA256SUMS");
     }
-    val dir_names: res[vector.Vector[str], filesystem.FsError] = filesystem.read_dir(a, full_dir);
+    val dir_names: res[vector.Vector[filesystem.Listed], filesystem.FsError] = filesystem.read_dir(a, full_dir);
     if (sel dir_names.ok) {
         var di: usize = 0;
         for (di < dir_names.ok.len) {
-            val nm: str = dir_names.ok.data[di];
+            val lent: filesystem.Listed = dir_names.ok.data[di];
+            if (!sel lent.name) {
+                di = di + 1;
+                cnt;
+            }
+            val nm: str = lent.name;
             if (!util.eq(nm, "RELEASE.json") && !util.eq(nm, "SHA256SUMS")) {
                 val fpath: res[str, A.Error] = pathx.native(a, full_dir, nm);
                 if (sel fpath.ok) {
@@ -4671,7 +4703,7 @@ pub fun release_verify(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
 # unless all is true; skips binary files and files over 4 MiB.
 pub fun search(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     if (json.value_is_object(args)) {
-        val imf: opt[*json.Value] = json.value_find(args, "impact");
+        val imf: opt[*json.Value] = json.value_find(args, "impact", 6);
         if (sel imf.some) {
             if ((json.value_is_bool(imf.some) && json.value_bool(imf.some)) || json.value_is_string(imf.some)) {
                 ret impact(s, args, w);
@@ -4690,7 +4722,7 @@ pub fun search(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
     o.max = 100;
     o.max_files = 20000;
     o.all = false;
-    val pf: opt[*json.Value] = json.value_find(args, "pattern");
+    val pf: opt[*json.Value] = json.value_find(args, "pattern", 7);
     if (sel pf.some) {
         var p: *u8 = nil;
         var pn: usize = 0;
@@ -4700,19 +4732,19 @@ pub fun search(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         o.pat = p;
         o.patn = pn;
     }
-    val rf: opt[*json.Value] = json.value_find(args, "regex");
+    val rf: opt[*json.Value] = json.value_find(args, "regex", 5);
     if (sel rf.some) {
         if (json.value_is_bool(rf.some)) { o.is_re = json.value_bool(rf.some); }
     }
-    val ic: opt[*json.Value] = json.value_find(args, "icase");
+    val ic: opt[*json.Value] = json.value_find(args, "icase", 5);
     if (sel ic.some) {
         if (json.value_is_bool(ic.some)) { o.icase = json.value_bool(ic.some); }
     }
-    val al: opt[*json.Value] = json.value_find(args, "all");
+    val al: opt[*json.Value] = json.value_find(args, "all", 3);
     if (sel al.some) {
         if (json.value_is_bool(al.some)) { o.all = json.value_bool(al.some); }
     }
-    val gf: opt[*json.Value] = json.value_find(args, "glob");
+    val gf: opt[*json.Value] = json.value_find(args, "glob", 4);
     if (sel gf.some) {
         var g: *u8 = nil;
         var gn: usize = 0;
@@ -4721,7 +4753,7 @@ pub fun search(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
         }
         o.glob = pathx.strip_root(s.root, g);
     }
-    val xf: opt[*json.Value] = json.value_find(args, "context");
+    val xf: opt[*json.Value] = json.value_find(args, "context", 7);
     if (sel xf.some) {
         if (json.value_is_number(xf.some)) {
             o.ctx = json.value_number(xf.some);
@@ -4729,7 +4761,7 @@ pub fun search(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
             if (o.ctx > 20) { o.ctx = 20; }
         }
     }
-    val mf: opt[*json.Value] = json.value_find(args, "max");
+    val mf: opt[*json.Value] = json.value_find(args, "max", 3);
     if (sel mf.some) {
         if (json.value_is_number(mf.some)) {
             o.max = json.value_number(mf.some);
@@ -4737,7 +4769,7 @@ pub fun search(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
             if (o.max > 100000) { o.max = 100000; }
         }
     }
-    val mf2: opt[*json.Value] = json.value_find(args, "max_files");
+    val mf2: opt[*json.Value] = json.value_find(args, "max_files", 9);
     if (sel mf2.some) {
         if (json.value_is_number(mf2.some)) {
             o.max_files = json.value_number(mf2.some);
@@ -4745,7 +4777,7 @@ pub fun search(s: *session.Session, args: *json.Value, w: *jw.Jw) bool {
             if (o.max_files > 200000) { o.max_files = 200000; }
         }
     }
-    val df: opt[*json.Value] = json.value_find(args, "path");
+    val df: opt[*json.Value] = json.value_find(args, "path", 4);
     if (sel df.some) {
         var p: *u8 = nil;
         var pn: usize = 0;
@@ -4798,6 +4830,7 @@ pub fun info(s: *session.Session, w: *jw.Jw) bool {
     jw.f_str(w, "bash", s.tools.bash);
     jw.f_str(w, "json", "builtin");
     jw.f_str(w, "toml", "builtin");
+    jw.f_str(w, "mach", "builtin");
     jw.obj_end(w);
     jw.f_i64(w, "applies", s.applies);
     jw.f_i64(w, "files_written", s.written);

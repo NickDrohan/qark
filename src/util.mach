@@ -54,6 +54,7 @@ pub fun free(a: *A.Allocator, s: str) err[A.Error] {
 # cap: pointer to the capacity in bytes, not counting the nul
 # need: minimum content capacity required
 # ret: ok, or the allocator's refusal (the old buffer stays)
+#[cold]
 pub fun grow(a: *A.Allocator, buf: **u8, cap: *usize, need: usize) err[A.Error] {
     if (@cap >= need) { ret err[A.Error].ok{}; }
     var ncap: usize = 64;
@@ -87,8 +88,10 @@ pub fun append(a: *A.Allocator, buf: **u8, len: *usize, cap: *usize, src: *u8, n
     if (n == 0) { ret err[A.Error].ok{}; }
     val need: usize = @len + n;
     if (need < @len) { ret err[A.Error].err{A.Error.overflow{}}; }
-    val g: err[A.Error] = grow(a, buf, cap, need);
-    if (sel g.err) { ret g; }
+    if (need > @cap) {
+        val g: err[A.Error] = grow(a, buf, cap, need);
+        if (sel g.err) { ret g; }
+    }
     memory.copy[u8](((@buf)::usize + @len)::*u8, src, n);
     @len = need;
     (@buf)[@len] = 0;
@@ -217,6 +220,7 @@ pub fun fmt_hex(buf: *u8, cap: usize, src: *u8, n: usize) usize {
 # s: candidate, may be nil
 # t: literal
 # ret: content equality
+#[inline("always")]
 pub fun eq(s: str, t: str) bool {
     if (s == nil || t == nil) { ret false; }
     ret str_equals(s, t);
@@ -237,6 +241,7 @@ pub fun index_byte(s: *u8, n: usize, c: u8) opt[usize] {
 }
 
 # true when c is an ascii letter, digit, or underscore
+#[inline("always")]
 pub fun is_ident(c: u8) bool {
     if (c >= 'a' && c <= 'z') { ret true; }
     if (c >= 'A' && c <= 'Z') { ret true; }
@@ -246,6 +251,7 @@ pub fun is_ident(c: u8) bool {
 }
 
 # true when c is ascii whitespace
+#[inline("always")]
 pub fun is_space(c: u8) bool {
     if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { ret true; }
     ret false;
