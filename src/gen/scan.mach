@@ -141,7 +141,12 @@ fun walk(a: *A.Allocator, root: str, dir_rel: str, o: *Opts, out: *vector.Vector
             val m0: res[filesystem.Metadata, io_error.Error] = filesystem.metadata_link(full);
             if (sel m0.ok) {
                 if (m0.ok.kind == filesystem.KIND_FILE) {
-                    if (glob_ok(o.glob, dir_rel)) { vector.push[str](out, dir_rel); }
+                    if (glob_ok(o.glob, dir_rel)) {
+                        if (o.pat != nil && o.patn > 0 && m0.ok.size > MAX_SCAN_BYTES::u64) {
+                            o.walk_errors = o.walk_errors + 1;
+                        }
+                        or { vector.push[str](out, dir_rel); }
+                    }
                     ret;
                 }
             }
@@ -173,7 +178,12 @@ fun walk(a: *A.Allocator, root: str, dir_rel: str, o: *Opts, out: *vector.Vector
                     if (o.all || !skipped(name)) { walk(a, root, rel, o, out, depth + 1); }
                 }
                 or (m.ok.kind == filesystem.KIND_FILE) {
-                    if (glob_ok(o.glob, rel)) { vector.push[str](out, rel); }
+                    if (glob_ok(o.glob, rel)) {
+                        if (o.pat != nil && o.patn > 0 && m.ok.size > MAX_SCAN_BYTES::u64) {
+                            o.walk_errors = o.walk_errors + 1;
+                        }
+                        or { vector.push[str](out, rel); }
+                    }
                 }
             }
             or { o.walk_errors = o.walk_errors + 1; }
@@ -255,12 +265,16 @@ fun view_fold(a: *A.Allocator, p: *u8, off: usize, n: usize, icase: bool, out: *
 
 fun lit_hit(p: *u8, n: usize, q: *u8, qn: usize) i64 {
     if (qn == 0 || qn > n) { ret -1; }
+    val q0: u8 = q[0];
+    val last_idx: usize = qn - 1;
+    val qlast: u8 = q[last_idx];
+    val limit: usize = n - qn;
     var i: usize = 0;
-    for (i + qn <= n) {
-        if (p[i] == q[0]) {
+    for (i <= limit) {
+        if (p[i] == q0 && p[i + last_idx] == qlast) {
             var j: usize = 1;
-            for (j < qn && p[i + j] == q[j]) { j = j + 1; }
-            if (j == qn) { ret i::i64; }
+            for (j < last_idx && p[i + j] == q[j]) { j = j + 1; }
+            if (j >= last_idx) { ret i::i64; }
         }
         i = i + 1;
     }
@@ -273,15 +287,13 @@ fun lit_hit(p: *u8, n: usize, q: *u8, qn: usize) i64 {
 fun grep_file(a: *A.Allocator, root: str, rel: str, o: *Opts, prog: *re.Prog, w: *jw.Jw, budget: *i64) i64 {
     val full: res[str, A.Error] = pathx.native(a, root, rel);
     if (sel full.err) { ret -1; }
-    val m: res[filesystem.Metadata, io_error.Error] = filesystem.metadata_link(full.ok);
-    if (sel m.ok) {
-        if (m.ok.size > MAX_SCAN_BYTES) { ret -1; }
-    }
     val got: res[vector.Vector[u8], filesystem.FsError] = filesystem.read_bytes(a, full.ok);
     if (sel got.err) { ret -1; }
     val p: *u8 = got.ok.data;
     val n: usize = got.ok.len;
+    if (n > MAX_SCAN_BYTES) { ret -1; }
     if (n > 0 && !utf8.validate(p, n)) { ret -1; }
+    if (!o.is_re && !o.icase && lit_hit(p, n, o.pat, o.patn) < 0) { ret 0; }
     var lines: vector.Vector[usize] = vector.init[usize](a);
     split_lines(p, n, ?lines);
     val nl: usize = lines.len / 2;
@@ -2427,16 +2439,21 @@ pub fun impact_graph(a: *A.Allocator, root: str, sym_name: *u8, sym_n: usize, ta
                         val p: *u8 = bytes.ok.data;
                         val n: usize = bytes.ok.len;
                         if (n == 0 || utf8.validate(p, n)) {
+                            val has_sym_match: bool = sym_name != nil && sym_n > 0 && lit_hit(p, n, sym_name, sym_n) >= 0;
+                            if (target_path == nil && !has_sym_match) {
+                                fi = fi + 1;
+                                cnt;
+                            }
                             var sha: [65]u8;
-                            commit.hash_hex(p, n, ?sha[0]);
+                            if (has_sym_match) { commit.hash_hex(p, n, ?sha[0]); }
                             var lines: vector.Vector[usize] = vector.init[usize](a);
                             split_lines(p, n, ?lines);
                             val lang: str = outline_lang(rel);
                             val hash_cmt: bool = util.eq(lang, "python") || util.eq(lang, "mach") || util.eq(lang, "powershell") || util.eq(lang, "bash") || util.eq(lang, "toml");
                             var syms: vector.Vector[Sym] = vector.init[Sym](a);
-                            if (lang != nil && n > 0) { collect_symbols(a, lang, p, n, ?syms); }
+                            if (has_sym_match && lang != nil && n > 0) { collect_symbols(a, lang, p, n, ?syms); }
                             var file_imps: vector.Vector[str] = vector.init[str](a);
-                            extract_imports(a, p, ?lines, ?file_imps);
+                            if (target_path != nil) { extract_imports(a, p, ?lines, ?file_imps); }
                             if (target_path != nil && util.eq(rel, target_path)) {
                                 var ii: usize = 0;
                                 for (ii < file_imps.len) {

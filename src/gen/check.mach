@@ -1182,7 +1182,7 @@ fun has_mach_entry(set: *commit.Set) bool {
     var i: usize = 0;
     for (i < commit.count(set)) {
         val e: *commit.Entry = commit.entry(set, i);
-        if (pending(e) && util.eq(path.extension(e.rel), "mach")) {
+        if (pending(e) && e.check != commit.CK_FAILED && e.check != commit.CK_ERROR && util.eq(path.extension(e.rel), "mach")) {
             ret true;
         }
         i = i + 1;
